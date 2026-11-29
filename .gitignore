@@ -4,6 +4,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# JavaScript
+node_modules/
+dist/
+
 # Environment and secrets
 .env
 .env.*

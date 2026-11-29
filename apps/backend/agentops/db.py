@@ -281,7 +281,7 @@ def record_query(
             """
             INSERT INTO rag_queries (id, question, answer, citation_ids, outcome,
                                      generation_provider, external_cost_usd)
-            VALUES (%s, %s, %s::jsonb, %s, %s, 'mock', 0)
+            VALUES (%s, %s, %s, %s::jsonb, %s, 'mock', 0)
             """,
             (query_id, question, answer, __import__("json").dumps(citations), outcome),
         )

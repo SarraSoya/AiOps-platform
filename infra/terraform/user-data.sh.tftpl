@@ -7,7 +7,7 @@ export BUNDLE_KEY='${bundle_key}'
 export BUNDLE_SHA256='${bundle_sha256}'
 export DATA_VOLUME_ID='${data_volume_id}'
 export MAX_RUNTIME_HOURS='${max_runtime_hours}'
-dnf install -y awscli2 unzip
+dnf install -y unzip
 mkdir -p /opt/agentops-bootstrap
 aws s3 cp "s3://${s3_bucket}/${bundle_key}" /opt/agentops-bootstrap/phase1.zip
 echo "${bundle_sha256}  /opt/agentops-bootstrap/phase1.zip" | sha256sum --check

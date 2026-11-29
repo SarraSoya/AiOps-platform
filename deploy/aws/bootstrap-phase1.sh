@@ -13,7 +13,26 @@ upload_evidence() {
 }
 trap upload_evidence EXIT
 
-dnf install -y docker unzip awscli2
+cat >/etc/systemd/system/agentops-autostop.service <<'UNIT'
+[Unit]
+Description=Stop the Phase 1 EC2 node at its cost deadline
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/shutdown -h now
+UNIT
+cat >/etc/systemd/system/agentops-autostop.timer <<UNIT
+[Unit]
+Description=Eight-hour AgentOps Phase 1 cost guard
+[Timer]
+OnActiveSec=${MAX_RUNTIME_HOURS}h
+Unit=agentops-autostop.service
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now agentops-autostop.timer
+
+dnf install -y docker unzip
 systemctl enable --now docker
 
 volume_serial="${DATA_VOLUME_ID//-/}"
@@ -98,23 +117,5 @@ python3 tools/phase1_acceptance.py http://127.0.0.1 | tee /var/lib/agentops/evid
 k3s kubectl -n target-app get pods -o wide > /var/lib/agentops/evidence/pods.txt
 k3s kubectl -n target-app get all > /var/lib/agentops/evidence/kubernetes-resources.txt
 
-cat >/etc/systemd/system/agentops-autostop.service <<'UNIT'
-[Unit]
-Description=Stop the Phase 1 EC2 node at its cost deadline
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/shutdown -h now
-UNIT
-cat >/etc/systemd/system/agentops-autostop.timer <<UNIT
-[Unit]
-Description=Eight-hour AgentOps Phase 1 cost guard
-[Timer]
-OnActiveSec=${MAX_RUNTIME_HOURS}h
-Unit=agentops-autostop.service
-[Install]
-WantedBy=timers.target
-UNIT
-systemctl daemon-reload
-systemctl enable --now agentops-autostop.timer
 echo "Phase 1 bootstrap and deployed acceptance completed"
 

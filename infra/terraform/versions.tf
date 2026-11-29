@@ -6,6 +6,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.82"
     }
+    awscc = {
+      source  = "hashicorp/awscc"
+      version = "~> 1.0"
+    }
   }
 }
 
@@ -15,5 +19,9 @@ provider "aws" {
   default_tags {
     tags = local.tags
   }
+}
+
+provider "awscc" {
+  region = var.aws_region
 }
 

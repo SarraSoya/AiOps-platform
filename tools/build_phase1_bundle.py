@@ -25,7 +25,7 @@ def iter_files():
             yield source
         else:
             for path in sorted(source.rglob("*")):
-                if path.is_file() and "__pycache__" not in path.parts and path.name != "package-lock.json":
+                if path.is_file() and "__pycache__" not in path.parts:
                     yield path
 
 

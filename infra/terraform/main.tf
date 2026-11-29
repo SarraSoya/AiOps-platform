@@ -43,15 +43,17 @@ locals {
   }
 }
 
-resource "aws_s3_bucket" "data" {
-  bucket        = local.bucket_name
-  force_destroy = false
-
+resource "awscc_s3_bucket" "data" {
+  bucket_name = local.bucket_name
+  tags = [for key, value in local.tags : {
+    key   = key
+    value = value
+  }]
   lifecycle { prevent_destroy = true }
 }
 
 resource "aws_s3_bucket_public_access_block" "data" {
-  bucket                  = aws_s3_bucket.data.id
+  bucket                  = local.bucket_name
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -59,12 +61,12 @@ resource "aws_s3_bucket_public_access_block" "data" {
 }
 
 resource "aws_s3_bucket_versioning" "data" {
-  bucket = aws_s3_bucket.data.id
+  bucket = local.bucket_name
   versioning_configuration { status = "Enabled" }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "data" {
-  bucket = aws_s3_bucket.data.id
+  bucket = local.bucket_name
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -73,7 +75,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "data" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "data" {
-  bucket = aws_s3_bucket.data.id
+  bucket = local.bucket_name
   rule {
     id     = "phase1-evidence-retention"
     status = "Enabled"
@@ -90,7 +92,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
 }
 
 resource "aws_s3_bucket_policy" "tls_only" {
-  bucket = aws_s3_bucket.data.id
+  bucket = local.bucket_name
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -98,14 +100,14 @@ resource "aws_s3_bucket_policy" "tls_only" {
       Effect    = "Deny"
       Principal = "*"
       Action    = "s3:*"
-      Resource  = [aws_s3_bucket.data.arn, "${aws_s3_bucket.data.arn}/*"]
+      Resource  = ["arn:aws:s3:::${local.bucket_name}", "arn:aws:s3:::${local.bucket_name}/*"]
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
     }]
   })
 }
 
 resource "aws_s3_object" "bundle" {
-  bucket                 = aws_s3_bucket.data.id
+  bucket                 = local.bucket_name
   key                    = local.bundle_key
   source                 = var.bundle_path
   source_hash            = var.bundle_sha256
@@ -113,6 +115,7 @@ resource "aws_s3_object" "bundle" {
   content_type           = "application/zip"
 
   depends_on = [
+    awscc_s3_bucket.data,
     aws_s3_bucket_public_access_block.data,
     aws_s3_bucket_server_side_encryption_configuration.data,
     aws_s3_bucket_versioning.data,
@@ -170,7 +173,7 @@ resource "aws_instance" "node" {
 
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
     aws_region        = var.aws_region
-    s3_bucket         = aws_s3_bucket.data.id
+    s3_bucket         = local.bucket_name
     bundle_key        = aws_s3_object.bundle.key
     bundle_sha256     = var.bundle_sha256
     data_volume_id    = aws_ebs_volume.postgres.id
@@ -179,7 +182,10 @@ resource "aws_instance" "node" {
   user_data_replace_on_change = false
 
   tags = { Name = local.name }
-  lifecycle { prevent_destroy = true }
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [user_data]
+  }
   depends_on = [aws_s3_object.bundle]
 }
 

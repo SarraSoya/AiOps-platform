@@ -4,7 +4,7 @@ import os
 import unittest
 import uuid
 
-from agentops.db import claim_job, connect, create_document, migrate
+from agentops.db import claim_job, connect, create_document, migrate, record_query
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "DATABASE_URL is required")
@@ -29,6 +29,25 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertTrue(first_created)
         self.assertFalse(second_created)
         self.assertEqual(first["id"], second["id"])
+
+    def test_query_audit_persists_json_citations_at_zero_cost(self) -> None:
+        query_id = record_query(
+            question="What is grounded?",
+            answer="A grounded answer.",
+            citations=["chunk-1"],
+            outcome="grounded",
+        )
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT citation_ids, generation_provider, external_cost_usd "
+                "FROM rag_queries WHERE id=%s",
+                (query_id,),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertEqual(row["citation_ids"], ["chunk-1"])
+        self.assertEqual(row["generation_provider"], "mock")
+        self.assertEqual(float(row["external_cost_usd"]), 0.0)
 
     def test_expired_lease_is_recovered(self) -> None:
         key = f"lease-{uuid.uuid4()}"

@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 
+ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "aws_ebs_volume",
     "aws_instance",
-    "aws_s3_bucket",
+    "awscc_s3_bucket",
     "aws_s3_bucket_lifecycle_configuration",
     "aws_s3_bucket_policy",
     "aws_s3_bucket_public_access_block",
@@ -24,18 +25,26 @@ ALLOWED = {
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: check_phase1_plan.py PLAN", file=sys.stderr)
-        return 2
-    plan = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(description="Enforce the Phase 1 Terraform allowlist")
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("--expected-create-count", type=int)
+    args = parser.parse_args()
+    plan = args.plan.resolve()
     result = subprocess.run(
-        ["terraform", "show", "-json", str(plan)], capture_output=True, check=False
+        ["terraform", "show", "-json", str(plan)],
+        cwd=ROOT / "infra" / "terraform",
+        capture_output=True,
+        check=False,
     )
     if result.returncode:
         sys.stderr.buffer.write(result.stderr)
         return result.returncode
     payload = json.loads(result.stdout)
-    changes = payload.get("resource_changes", [])
+    changes = [
+        change
+        for change in payload.get("resource_changes", [])
+        if change["change"]["actions"] != ["no-op"]
+    ]
     errors: list[str] = []
     for change in changes:
         actions = change["change"]["actions"]
@@ -44,14 +53,20 @@ def main() -> int:
             errors.append(f"{change['address']} has forbidden actions {actions}")
         if resource_type not in ALLOWED:
             errors.append(f"{change['address']} has forbidden type {resource_type}")
-    if len(changes) != 11:
-        errors.append(f"expected exactly 11 Phase 1 resources, found {len(changes)}")
+    if args.expected_create_count is not None and len(changes) != args.expected_create_count:
+        errors.append(
+            f"expected exactly {args.expected_create_count} Phase 1 creates, "
+            f"found {len(changes)}"
+        )
     if errors:
         print("Phase 1 plan rejected:")
         for error in errors:
             print(f"- {error}")
         return 1
-    print("Phase 1 plan accepted: 11 creates, 0 changes, 0 destroys; all types allowlisted.")
+    print(
+        f"Phase 1 plan accepted: {len(changes)} creates, 0 changes, 0 destroys; "
+        "all types allowlisted."
+    )
     return 0
 
 

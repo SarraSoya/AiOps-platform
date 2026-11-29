@@ -12,6 +12,7 @@ REQUIRED_AWS_ENV_VARS = (
     "AWS_SESSION_TOKEN",
     "AWS_DEFAULT_REGION",
 )
+DEFAULT_AWS_REGION = "us-east-1"
 
 AWS_ENV_ALIASES = {
     "aws_access_key_id": "AWS_ACCESS_KEY_ID",
@@ -49,6 +50,10 @@ def load_aws_env_file(path: Path) -> None:
             raise ValueError(f"Variable {name!r} is missing or still a placeholder")
         os.environ[name] = value
         loaded.add(name)
+
+    if "AWS_DEFAULT_REGION" not in loaded:
+        os.environ["AWS_DEFAULT_REGION"] = DEFAULT_AWS_REGION
+        loaded.add("AWS_DEFAULT_REGION")
 
     missing = sorted(set(REQUIRED_AWS_ENV_VARS) - loaded)
     if missing:

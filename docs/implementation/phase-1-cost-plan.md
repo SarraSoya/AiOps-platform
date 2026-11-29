@@ -25,3 +25,17 @@ than treated as zero.
 Rates were checked against the AWS T3, EBS gp3, and VPC public IPv4 pricing
 pages on 2026-11-29. The plan deliberately excludes RDS, ALB, NAT Gateway, EKS,
 ECR, and external inference.
+
+## Phase 1 outcome
+
+- Cost Explorer had not posted a charge at the final read on 2026-11-29; AWS
+  billing data is delayed.
+- Directly observed active sessions totalled less than one hour. The conservative
+  runtime estimate is below `$0.09`, including the in-use public IPv4 address.
+- The EC2 instance was confirmed `stopped` after acceptance. It has no retained
+  public IPv4 or active compute charge.
+- Parked cost is approximately `$4/month` for 50 GiB encrypted gp3 plus cents
+  for the small versioned S3 objects. No Elastic IP, snapshot, RDS, ALB, NAT,
+  ECR, or paid inference resource exists.
+- The conservative Phase 1 total remains below `$5`, leaving at least `$35` of
+  the planned `$40` envelope and the separate `$10` reserve.

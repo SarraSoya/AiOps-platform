@@ -19,6 +19,9 @@ tests run without AWS or OpenRouter; architecture links and ADR statuses pass.
 
 ## Phase 1 - Target RAG vertical slice
 
+**Status:** Complete on 2026-11-29. Evidence is recorded in
+[`docs/implementation/phase-1-report.md`](../implementation/phase-1-report.md).
+
 **Deliver:** the minimum Terraform-managed AWS foundation; React UI; FastAPI
 API/worker modes; PostgreSQL schema and migrations; leased ingestion; the real
 AWS S3 adapter through the non-agent broker; a pinned local embedding adapter;
