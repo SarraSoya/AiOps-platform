@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentops.local/schemas/agentops.schema.json",
+  "title": "AgentOps configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["environment", "inference"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "environment": {
+      "type": "string",
+      "enum": ["development", "test", "kind", "learner-lab"]
+    },
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "external_budget_usd",
+        "automated_test_mode",
+        "remote_default_mode",
+        "remote_fallback_mode",
+        "allowed_modes",
+        "allow_paid_fallback",
+        "openrouter"
+      ],
+      "properties": {
+        "external_budget_usd": { "const": 0 },
+        "automated_test_mode": { "const": "mock" },
+        "remote_default_mode": { "const": "auto_free" },
+        "remote_fallback_mode": { "const": "free" },
+        "allowed_modes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["mock", "auto_free", "free", "fixed_free"]
+          },
+          "allOf": [
+            { "contains": { "const": "mock" } },
+            { "contains": { "const": "auto_free" } },
+            { "contains": { "const": "free" } },
+            { "contains": { "const": "fixed_free" } }
+          ]
+        },
+        "allow_paid_fallback": { "const": false },
+        "openrouter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "auto_model",
+            "free_model",
+            "require_free_variant",
+            "require_known_zero_price",
+            "catalog_max_age_seconds",
+            "price_ceiling",
+            "free_unavailable"
+          ],
+          "properties": {
+            "auto_model": { "const": "openrouter/auto" },
+            "free_model": { "const": "openrouter/free" },
+            "require_free_variant": { "const": true },
+            "require_known_zero_price": { "const": true },
+            "catalog_max_age_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            },
+            "price_ceiling": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "prompt_usd_per_million",
+                "completion_usd_per_million",
+                "request_usd"
+              ],
+              "properties": {
+                "prompt_usd_per_million": { "const": 0 },
+                "completion_usd_per_million": { "const": 0 },
+                "request_usd": { "const": 0 }
+              }
+            },
+            "free_unavailable": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "interactive_action",
+                "asynchronous_action",
+                "max_attempts",
+                "base_delay_seconds",
+                "max_delay_seconds"
+              ],
+              "properties": {
+                "interactive_action": { "const": "controlled_error" },
+                "asynchronous_action": { "const": "bounded_postpone" },
+                "max_attempts": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 5
+                },
+                "base_delay_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3600
+                },
+                "max_delay_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 86400
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

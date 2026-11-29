@@ -1,0 +1,40 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment and secrets
+.env
+.env.*
+.env.aws
+!.env.example
+!.env.aws.example
+*.pem
+*.key
+credentials
+
+# Terraform (state can contain sensitive values)
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Generated inventories and artifacts
+artifacts/
+results/
+
+# Local Kubernetes and cloud configuration
+kubeconfig*
+.aws/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

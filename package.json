@@ -1,0 +1,13 @@
+{
+  "name": "agentops-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentOps monorepo task entry points",
+  "scripts": {
+    "check": "python tools/project_checks.py",
+    "test": "python -m unittest discover -s tests -p \"test_*.py\""
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

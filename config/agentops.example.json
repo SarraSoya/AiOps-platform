@@ -1,0 +1,36 @@
+{
+  "$schema": "./agentops.schema.json",
+  "environment": "development",
+  "inference": {
+    "external_budget_usd": 0,
+    "automated_test_mode": "mock",
+    "remote_default_mode": "auto_free",
+    "remote_fallback_mode": "free",
+    "allowed_modes": [
+      "mock",
+      "auto_free",
+      "free",
+      "fixed_free"
+    ],
+    "allow_paid_fallback": false,
+    "openrouter": {
+      "auto_model": "openrouter/auto",
+      "free_model": "openrouter/free",
+      "require_free_variant": true,
+      "require_known_zero_price": true,
+      "catalog_max_age_seconds": 3600,
+      "price_ceiling": {
+        "prompt_usd_per_million": 0,
+        "completion_usd_per_million": 0,
+        "request_usd": 0
+      },
+      "free_unavailable": {
+        "interactive_action": "controlled_error",
+        "asynchronous_action": "bounded_postpone",
+        "max_attempts": 3,
+        "base_delay_seconds": 60,
+        "max_delay_seconds": 900
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+[project]
+name = "agentops-platform"
+version = "0.1.0"
+description = "Proactive Agentic AI observability and self-healing platform"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.agentops]
+architecture_index = "docs/architecture/README.md"
+config_example = "config/agentops.example.json"
+external_inference_budget_usd = 0
