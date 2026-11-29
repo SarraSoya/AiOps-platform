@@ -22,6 +22,8 @@ class Settings:
         "EMBEDDING_MODEL", "agentops-hash-embedding-v1"
     )
     embedding_dimensions: int = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
+    incident_queue_url: str = os.getenv("INCIDENT_QUEUE_URL", "")
+    cloudwatch_namespace: str = "AgentOps/Application"
 
 
 settings = Settings()

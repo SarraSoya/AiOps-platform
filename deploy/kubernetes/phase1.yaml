@@ -13,6 +13,7 @@ data:
   EMBEDDING_DIMENSIONS: "384"
   MAX_INGESTION_ATTEMPTS: "3"
   LEASE_SECONDS: "60"
+  INCIDENT_QUEUE_URL: "__INCIDENT_QUEUE_URL__"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -46,6 +47,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: s3-broker, namespace: target-app }
 spec:
+  strategy: { type: Recreate }
   replicas: 1
   selector: { matchLabels: { app: s3-broker } }
   template:
@@ -55,7 +57,7 @@ spec:
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: broker
-          image: agentops-backend:phase1
+          image: __BACKEND_IMAGE__
           imagePullPolicy: Never
           command: ["uvicorn", "agentops.broker:app", "--host", "0.0.0.0", "--port", "8081"]
           envFrom: [{ configMapRef: { name: phase1-config } }]
@@ -79,7 +81,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: agentops-backend:phase1
+          image: __BACKEND_IMAGE__
           imagePullPolicy: Never
           envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }]
           ports: [{ containerPort: 8080 }]
@@ -102,11 +104,28 @@ spec:
     spec:
       containers:
         - name: worker
-          image: agentops-backend:phase1
+          image: __BACKEND_IMAGE__
           imagePullPolicy: Never
           command: ["python", "-m", "agentops.worker"]
           envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }]
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: incident-intake, namespace: target-app }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: incident-intake } }
+  template:
+    metadata: { labels: { app: incident-intake, broker-client: "true" } }
+    spec:
+      containers:
+        - name: worker
+          image: __BACKEND_IMAGE__
+          imagePullPolicy: Never
+          command: ["python", "-m", "agentops.incident_worker"]
+          envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }]
+          resources: { requests: { cpu: 25m, memory: 64Mi }, limits: { cpu: 200m, memory: 192Mi } }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -119,7 +138,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: agentops-web:phase1
+          image: __WEB_IMAGE__
           imagePullPolicy: Never
           ports: [{ containerPort: 8080 }]
           readinessProbe: { httpGet: { path: /, port: 8080 }, initialDelaySeconds: 3, periodSeconds: 3 }

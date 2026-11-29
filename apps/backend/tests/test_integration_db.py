@@ -13,6 +13,7 @@ from agentops.db import (
     record_query,
 )
 from agentops.model_gateway import ModelGateway
+from agentops.incidents import intake_event
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "DATABASE_URL is required")
@@ -90,8 +91,26 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(row)
         assert row is not None
         self.assertEqual(row["actual_model"], "agentops/mock-v1")
-        self.assertEqual(row["provider"], "local")
+        self.assertEqual(row["provider"], "mock")
         self.assertEqual(float(row["reported_cost_usd"]), 0.0)
+
+    def test_duplicate_incident_event_is_transactionally_idempotent(self) -> None:
+        alarm_name = f"phase3-test-{uuid.uuid4()}"
+        event = {
+            "id": f"event-{uuid.uuid4()}",
+            "time": "2026-11-29T12:00:00+00:00",
+            "detail": {"alarmName": alarm_name, "component": "rag-api"},
+        }
+        first_id, first_created = intake_event(event)
+        second_id, second_created = intake_event(event)
+        self.assertTrue(first_created)
+        self.assertFalse(second_created)
+        self.assertEqual(first_id, second_id)
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT occurrence_count FROM incidents WHERE id=%s", (first_id,)
+            ).fetchone()
+        self.assertEqual(row["occurrence_count"], 1)
 
 
 if __name__ == "__main__":

@@ -316,3 +316,31 @@ def record_model_call(result: GatewayResult, related_id: str | None = None) -> N
             ),
         )
 
+
+def list_incidents(limit: int = 100) -> list[dict[str, Any]]:
+    with connect() as connection:
+        return list(
+            connection.execute(
+                "SELECT id, fingerprint, state, severity, component, title, "
+                "occurrence_count, last_event_at, created_at, updated_at "
+                "FROM incidents ORDER BY created_at DESC LIMIT %s",
+                (min(max(limit, 1), 100),),
+            ).fetchall()
+        )
+
+
+def get_incident_by_event_id(event_id: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT incidents.id, incidents.fingerprint, incidents.state,
+                   incidents.severity, incidents.component, incidents.title,
+                   incidents.occurrence_count, incidents.last_event_at,
+                   incidents.created_at, incidents.updated_at
+            FROM incident_events
+            JOIN incidents ON incidents.fingerprint = incident_events.fingerprint
+            WHERE incident_events.event_id = %s
+            """,
+            (event_id,),
+        ).fetchone()
+

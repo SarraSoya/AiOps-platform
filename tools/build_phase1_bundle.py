@@ -16,6 +16,7 @@ SOURCES = (
     ROOT / "deploy" / "kubernetes" / "phase1.yaml",
     ROOT / "deploy" / "aws" / "bootstrap-phase1.sh",
     ROOT / "tools" / "phase1_acceptance.py",
+    ROOT / "tools" / "phase3_acceptance.py",
 )
 
 
@@ -25,7 +26,12 @@ def iter_files():
             yield source
         else:
             for path in sorted(source.rglob("*")):
-                if path.is_file() and "__pycache__" not in path.parts:
+                if (
+                    path.is_file()
+                    and "__pycache__" not in path.parts
+                    and "node_modules" not in path.parts
+                    and "dist" not in path.parts
+                ):
                     yield path
 
 

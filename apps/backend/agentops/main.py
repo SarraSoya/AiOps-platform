@@ -13,8 +13,10 @@ from .config import settings
 from .db import (
     create_document,
     get_document_by_idempotency,
+    get_incident_by_event_id,
     get_document,
     list_documents,
+    list_incidents,
     migrate,
     record_model_call,
     record_query,
@@ -105,6 +107,19 @@ def document(document_id: str) -> dict[str, object]:
     row = get_document(document_id)
     if not row:
         raise HTTPException(status_code=404, detail="document not found")
+    return serializable(row)
+
+
+@app.get("/api/v1/incidents")
+def incidents() -> list[dict[str, object]]:
+    return [serializable(row) for row in list_incidents()]
+
+
+@app.get("/api/v1/incidents/by-event/{event_id}")
+def incident_by_event(event_id: str) -> dict[str, object]:
+    row = get_incident_by_event_id(event_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="incident event not found")
     return serializable(row)
 
 

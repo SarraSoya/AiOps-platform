@@ -165,7 +165,7 @@ class ModelGateway:
                 requested_mode=mode,
                 requested_model="agentops/mock-v1",
                 actual_model="agentops/mock-v1",
-                provider="local",
+                provider="mock",
                 candidate_pool_hash=None,
                 prompt_tokens=len(prompt.split()),
                 completion_tokens=len(text.split()),

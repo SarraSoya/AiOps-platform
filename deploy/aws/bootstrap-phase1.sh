@@ -62,27 +62,36 @@ systemctl enable --now k3s
 mkdir -p /opt/agentops
 aws s3 cp "s3://${S3_BUCKET}/${BUNDLE_KEY}" /opt/agentops/phase1.zip
 echo "${BUNDLE_SHA256}  /opt/agentops/phase1.zip" | sha256sum --check
+rm -rf /opt/agentops/source
+mkdir -p /opt/agentops/source
 unzip -o /opt/agentops/phase1.zip -d /opt/agentops/source
 cd /opt/agentops/source
 
-docker build --tag agentops-backend:phase1 apps/backend
-docker build --tag agentops-web:phase1 apps/web
-docker save agentops-backend:phase1 agentops-web:phase1 | k3s ctr images import -
+image_tag="mvp-${BUNDLE_SHA256:0:12}"
+backend_image="agentops-backend:${image_tag}"
+web_image="agentops-web:${image_tag}"
+DOCKER_BUILDKIT=0 docker build --no-cache --tag "$backend_image" apps/backend
+DOCKER_BUILDKIT=0 docker build --no-cache --tag "$web_image" apps/web
+docker save "$backend_image" "$web_image" | k3s ctr images import -
 
-db_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-database_url="postgresql://agentops:${db_password}@postgres:5432/agentops"
 k3s kubectl create namespace target-app --dry-run=client -o yaml | k3s kubectl apply -f -
-k3s kubectl -n target-app create secret generic phase1-secrets \
-  --from-literal="POSTGRES_PASSWORD=${db_password}" \
-  --from-literal="DATABASE_URL=${database_url}" \
-  --dry-run=client -o yaml | k3s kubectl apply -f -
+if ! k3s kubectl -n target-app get secret phase1-secrets >/dev/null 2>&1; then
+  db_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  database_url="postgresql://agentops:${db_password}@postgres:5432/agentops"
+  k3s kubectl -n target-app create secret generic phase1-secrets \
+    --from-literal="POSTGRES_PASSWORD=${db_password}" \
+    --from-literal="DATABASE_URL=${database_url}"
+fi
 sed -e "s|__AWS_REGION__|${AWS_REGION}|g" -e "s|__S3_BUCKET__|${S3_BUCKET}|g" \
+  -e "s|__INCIDENT_QUEUE_URL__|${INCIDENT_QUEUE_URL}|g" \
+  -e "s|__BACKEND_IMAGE__|${backend_image}|g" -e "s|__WEB_IMAGE__|${web_image}|g" \
   deploy/kubernetes/phase1.yaml > /opt/agentops/phase1.rendered.yaml
 k3s kubectl apply -f /opt/agentops/phase1.rendered.yaml
 k3s kubectl -n target-app rollout status deployment/postgres --timeout=180s
 k3s kubectl -n target-app rollout status deployment/s3-broker --timeout=180s
 k3s kubectl -n target-app rollout status deployment/rag-api --timeout=180s
 k3s kubectl -n target-app rollout status deployment/rag-web --timeout=180s
+k3s kubectl -n target-app rollout status deployment/incident-intake --timeout=180s
 
 k3s kubectl -n target-app delete job phase1-integration --ignore-not-found
 cat >/opt/agentops/integration-job.yaml <<'YAML'
@@ -97,13 +106,14 @@ spec:
       restartPolicy: Never
       containers:
         - name: tests
-          image: agentops-backend:phase1
+          image: __BACKEND_IMAGE__
           imagePullPolicy: Never
           command: ["python", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
           envFrom:
             - { configMapRef: { name: phase1-config } }
             - { secretRef: { name: phase1-secrets } }
 YAML
+sed -i "s|__BACKEND_IMAGE__|${backend_image}|g" /opt/agentops/integration-job.yaml
 k3s kubectl apply -f /opt/agentops/integration-job.yaml
 if ! k3s kubectl -n target-app wait --for=condition=complete job/phase1-integration --timeout=180s; then
   k3s kubectl -n target-app logs job/phase1-integration | tee /var/lib/agentops/evidence/integration-tests.log

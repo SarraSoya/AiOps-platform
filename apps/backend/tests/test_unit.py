@@ -14,6 +14,12 @@ from agentops.model_gateway import (
     ZeroCostLedger,
     validate_catalog,
 )
+from agentops.observability import (
+    METRIC_CONTRACT,
+    BaselineWindow,
+    metric_datum,
+    normalize_alarm_event,
+)
 
 
 class EmbeddingTests(unittest.TestCase):
@@ -138,6 +144,28 @@ class ModelGatewayTests(unittest.TestCase):
         second = gateway.generate(prompt="same evidence", mode="mock")
         self.assertEqual(first.text, second.text)
         self.assertEqual(gateway.ledger.total, 0)
+
+
+class ObservabilityTests(unittest.TestCase):
+    def test_metric_contract_has_exactly_ten_fixed_series(self) -> None:
+        self.assertEqual(len(METRIC_CONTRACT), 10)
+        for name in METRIC_CONTRACT:
+            datum = metric_datum(name, 1)
+            self.assertEqual(len(datum["Dimensions"]), 3)
+        with self.assertRaises(ValueError):
+            metric_datum("DynamicPerPodMetric", 1)
+
+    def test_contaminated_windows_never_update_baseline(self) -> None:
+        self.assertTrue(BaselineWindow().eligible)
+        self.assertFalse(BaselineWindow(chaos_active=True).eligible)
+        self.assertFalse(BaselineWindow(maintenance_active=True).eligible)
+        self.assertFalse(BaselineWindow(incident_open=True).eligible)
+        self.assertFalse(BaselineWindow(complete=False).eligible)
+
+    def test_alarm_normalization_is_idempotent_and_order_independent(self) -> None:
+        first = {"id": "evt-1", "detail": {"alarmName": "api-errors", "component": "rag-api"}}
+        second = {"detail": {"component": "rag-api", "alarmName": "api-errors"}, "id": "evt-1"}
+        self.assertEqual(normalize_alarm_event(first), normalize_alarm_event(second))
 
 
 if __name__ == "__main__":

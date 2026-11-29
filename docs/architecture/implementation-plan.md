@@ -37,8 +37,8 @@ explicitly required.
 
 ## Phase 2 - Model gateway and inference governance
 
-**Status:** Implementation complete; deployed validation pending in the approved
-AWS continuation session.
+**Status:** Complete on 2026-11-29. Evidence is recorded in
+[`docs/implementation/phase-2-report.md`](../implementation/phase-2-report.md).
 
 **Deliver:** gateway adapters for `mock`, `auto_free`, `free`, and `fixed_free`;
 OpenRouter catalog snapshot validation; free-variant/capability validation; exact
@@ -53,6 +53,9 @@ mock replay is deterministic. Real-model network tests are manual/opt-in, accept
 only validated free models, and assert reported cost equals zero.
 
 ## Phase 3 - Observability and incident delivery
+
+**Status:** Complete on 2026-11-29. Evidence is recorded in
+[`docs/implementation/phase-3-report.md`](../implementation/phase-3-report.md).
 
 **Deliver:** OpenTelemetry instrumentation, structured logs, ten-metric contract,
 CloudWatch adapter, critical alarm definitions, forecasting functions, chaos and

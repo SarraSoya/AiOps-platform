@@ -25,5 +25,5 @@ failure retries are bounded; the circuit opens; and mock replay is deterministic
 
 Real OpenRouter execution remains manually opt-in and was not needed for this
 gate. No OpenRouter credential was read, and no external request or charge was
-made. Deployed PostgreSQL persistence and API replay are included in the next
-approved AWS validation bundle.
+made. The deployed integration suite persisted actual mock model/provider and
+exact-zero cost metadata in PostgreSQL, and the deployed RAG replay passed.
