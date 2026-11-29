@@ -16,10 +16,12 @@ from .db import (
     get_document,
     list_documents,
     migrate,
+    record_model_call,
     record_query,
     retrieve,
 )
 from .grounding import GroundingError, mock_generate
+from .model_gateway import ModelGateway
 from .object_store import BrokerObjectStore
 
 
@@ -162,13 +164,18 @@ async def query(request: QueryRequest) -> StreamingResponse:
             citations=list(grounded.citation_ids),
             outcome="grounded",
         )
+        gateway_result = ModelGateway().generate(
+            prompt=f"Grounded query metadata: {request.question}", mode="mock"
+        )
+        record_model_call(gateway_result, related_id=query_id)
         yield sse("citations", citations)
         yield sse(
             "done",
             {
                 "query_id": query_id,
                 "outcome": "grounded",
-                "provider": "mock",
+                "provider": gateway_result.provider,
+                "model": gateway_result.actual_model,
                 "external_cost_usd": 0,
             },
         )

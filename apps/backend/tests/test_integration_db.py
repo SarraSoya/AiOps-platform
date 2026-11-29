@@ -4,7 +4,15 @@ import os
 import unittest
 import uuid
 
-from agentops.db import claim_job, connect, create_document, migrate, record_query
+from agentops.db import (
+    claim_job,
+    connect,
+    create_document,
+    migrate,
+    record_model_call,
+    record_query,
+)
+from agentops.model_gateway import ModelGateway
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "DATABASE_URL is required")
@@ -69,6 +77,21 @@ class DatabaseIntegrationTests(unittest.TestCase):
         assert claimed is not None
         self.assertEqual(claimed["document_id"], document["id"])
         self.assertEqual(claimed["lease_owner"], "recovery-test")
+
+    def test_actual_model_metadata_is_persisted_at_zero_cost(self) -> None:
+        result = ModelGateway().generate(prompt="persist model metadata", mode="mock")
+        record_model_call(result, related_id="integration-test")
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT actual_model, provider, reported_cost_usd "
+                "FROM model_calls WHERE id=%s",
+                (result.request_id,),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertEqual(row["actual_model"], "agentops/mock-v1")
+        self.assertEqual(row["provider"], "local")
+        self.assertEqual(float(row["reported_cost_usd"]), 0.0)
 
 
 if __name__ == "__main__":

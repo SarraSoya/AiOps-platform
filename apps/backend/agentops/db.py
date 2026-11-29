@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 
 from .config import settings
 from .embeddings import as_pgvector, embed
+from .model_gateway import GatewayResult
 
 
 def connect(*, autocommit: bool = False) -> psycopg.Connection[dict[str, Any]]:
@@ -38,13 +39,13 @@ def wait_for_database(timeout_seconds: int = 120) -> None:
 
 def migrate() -> None:
     wait_for_database()
-    migration = Path("/app/migrations/001_initial.sql")
-    if not migration.exists():
-        migration = Path(__file__).resolve().parents[1] / "migrations" / "001_initial.sql"
-    sql = migration.read_text(encoding="utf-8")
+    migration_dir = Path("/app/migrations")
+    if not migration_dir.exists():
+        migration_dir = Path(__file__).resolve().parents[1] / "migrations"
     with connect() as connection:
         connection.execute("SELECT pg_advisory_xact_lock(17012026)")
-        connection.execute(sql)
+        for migration in sorted(migration_dir.glob("[0-9][0-9][0-9]_*.sql")):
+            connection.execute(migration.read_text(encoding="utf-8"))
 
 
 def deterministic_document_id(idempotency_key: str) -> uuid.UUID:
@@ -286,4 +287,32 @@ def record_query(
             (query_id, question, answer, __import__("json").dumps(citations), outcome),
         )
     return str(query_id)
+
+
+def record_model_call(result: GatewayResult, related_id: str | None = None) -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO model_calls
+                (id, related_id, requested_mode, requested_model, actual_model,
+                 provider, candidate_pool_hash, policy_revision, prompt_tokens,
+                 completion_tokens, reported_cost_usd, latency_ms, retry_count, outcome)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'zero-cost-v1', %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                result.request_id,
+                related_id,
+                result.requested_mode,
+                result.requested_model,
+                result.actual_model,
+                result.provider,
+                result.candidate_pool_hash,
+                result.prompt_tokens,
+                result.completion_tokens,
+                result.reported_cost_usd,
+                result.latency_ms,
+                result.retry_count,
+                result.outcome,
+            ),
+        )
 

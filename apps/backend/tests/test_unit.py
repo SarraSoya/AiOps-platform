@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import math
+import time
 import unittest
 
 from agentops.db import chunk_text
 from agentops.embeddings import DIMENSIONS, embed
 from agentops.grounding import GroundedAnswer, GroundingError, validate_grounded_answer
+from agentops.model_gateway import (
+    FreeCapacityUnavailable,
+    ModelGateway,
+    PolicyViolation,
+    ZeroCostLedger,
+    validate_catalog,
+)
 
 
 class EmbeddingTests(unittest.TestCase):
@@ -32,6 +40,104 @@ class GroundingTests(unittest.TestCase):
     def test_supplied_citation_is_accepted(self) -> None:
         value = GroundedAnswer("supported", ("known",))
         self.assertEqual(validate_grounded_answer(value, {"known"}), value)
+
+
+class ModelGatewayTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.models = [
+            {
+                "id": "example/capable:free",
+                "pricing": {"prompt": "0", "completion": "0.0", "request": 0},
+                "supported_parameters": ["tools", "max_tokens"],
+            },
+            {
+                "id": "example/paid",
+                "pricing": {"prompt": "0.1", "completion": "0", "request": "0"},
+                "supported_parameters": ["tools"],
+            },
+        ]
+
+    def test_catalog_keeps_only_exact_capable_zero_variants(self) -> None:
+        snapshot = validate_catalog(self.models)
+        self.assertEqual(snapshot.model_ids, ("example/capable:free",))
+
+    def test_unknown_or_nonzero_cost_fails_closed(self) -> None:
+        ledger = ZeroCostLedger()
+        with self.assertRaises(PolicyViolation):
+            ledger.record("paid", "0.000001")
+        with self.assertRaises(PolicyViolation):
+            ledger.record("unknown", "unknown")
+        self.assertEqual(ledger.total, 0)
+
+    def test_auto_free_rejects_model_outside_allowlist(self) -> None:
+        snapshot = validate_catalog(self.models)
+        gateway = ModelGateway()
+        response = {
+            "model": "example/paid",
+            "usage": {"cost": 0},
+            "choices": [{"message": {"content": "unsafe"}}],
+        }
+        with self.assertRaises(PolicyViolation):
+            gateway.generate(
+                prompt="Summarize evidence",
+                mode="auto_free",
+                snapshot=snapshot,
+                transport=lambda _: response,
+            )
+
+    def test_stale_catalog_fails_before_network(self) -> None:
+        snapshot = validate_catalog(self.models, captured_at=time.time() - 7200)
+        called = False
+
+        def transport(_: dict) -> dict:
+            nonlocal called
+            called = True
+            return {}
+
+        with self.assertRaises(PolicyViolation):
+            ModelGateway(max_catalog_age_seconds=60).generate(
+                prompt="Summarize evidence",
+                mode="auto_free",
+                snapshot=snapshot,
+                transport=transport,
+            )
+        self.assertFalse(called)
+
+    def test_rate_limit_is_bounded_and_opens_circuit(self) -> None:
+        snapshot = validate_catalog(self.models)
+        attempts = 0
+
+        def unavailable(_: dict) -> dict:
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("429")
+
+        gateway = ModelGateway(max_attempts=2)
+        with self.assertRaises(FreeCapacityUnavailable):
+            gateway.generate(
+                prompt="Summarize evidence",
+                mode="fixed_free",
+                fixed_model="example/capable:free",
+                snapshot=snapshot,
+                transport=unavailable,
+            )
+        self.assertEqual(attempts, 2)
+        with self.assertRaises(FreeCapacityUnavailable):
+            gateway.generate(
+                prompt="Summarize evidence",
+                mode="fixed_free",
+                fixed_model="example/capable:free",
+                snapshot=snapshot,
+                transport=unavailable,
+            )
+        self.assertEqual(attempts, 2)
+
+    def test_mock_replay_is_deterministic_and_zero_cost(self) -> None:
+        gateway = ModelGateway()
+        first = gateway.generate(prompt="same evidence", mode="mock")
+        second = gateway.generate(prompt="same evidence", mode="mock")
+        self.assertEqual(first.text, second.text)
+        self.assertEqual(gateway.ledger.total, 0)
 
 
 if __name__ == "__main__":

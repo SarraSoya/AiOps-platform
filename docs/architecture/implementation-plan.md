@@ -37,6 +37,9 @@ explicitly required.
 
 ## Phase 2 - Model gateway and inference governance
 
+**Status:** Implementation complete; deployed validation pending in the approved
+AWS continuation session.
+
 **Deliver:** gateway adapters for `mock`, `auto_free`, `free`, and `fixed_free`;
 OpenRouter catalog snapshot validation; free-variant/capability validation; exact
 allowlists; hard zero-price ceilings; a zero-only cost ledger; privacy rules;
