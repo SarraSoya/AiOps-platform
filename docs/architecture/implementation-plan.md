@@ -1,7 +1,9 @@
 # AgentOps Phased Implementation Plan
 
-This plan implements the frozen MVP. It does not authorize Terraform apply,
-destructive operations, paid-credit purchases, or AWS limit increases.
+This plan implements the frozen MVP. ADR-026 changes only the delivery order:
+the user authorized a validated initial Terraform apply and progressive AWS
+provisioning. It does not authorize destructive operations, paid-credit
+purchases, AWS limit increases, or changes to existing academic lab resources.
 
 ## Phase 0 - Repository and governance foundation
 
@@ -17,12 +19,18 @@ tests run without AWS or OpenRouter; architecture links and ADR statuses pass.
 
 ## Phase 1 - Target RAG vertical slice
 
-**Deliver:** React UI, FastAPI API/worker modes, PostgreSQL schema and migrations,
-leased ingestion, S3-compatible storage adapter, local embedding adapter, hybrid
-retrieval, citations, and streamed answers using the mock provider.
+**Deliver:** the minimum Terraform-managed AWS foundation; React UI; FastAPI
+API/worker modes; PostgreSQL schema and migrations; leased ingestion; the real
+AWS S3 adapter through the non-agent broker; a pinned local embedding adapter;
+hybrid retrieval; citations; and streamed answers using the mock provider. Run
+the slice on the accepted single-node k3s/EBS profile and collect deployed test
+evidence.
 
-**Exit gate:** upload-to-answer integration test passes; job retry/lease recovery
-and idempotency are tested; an ungrounded answer fails the response contract.
+**Exit gate:** the real AWS upload-to-answer acceptance test passes; deployed
+job retry/lease recovery and idempotency tests pass; an ungrounded answer fails
+the response contract; the prospective Phase 1 ledger remains at or below $5;
+and the node is stopped after evidence collection unless an active session is
+explicitly required.
 
 ## Phase 2 - Model gateway and inference governance
 
@@ -82,26 +90,26 @@ runs that group results by the actual selected model.
 statistics; cleanup/telemetry faults invalidate runs; diagnostic failures remain
 visible as valid failed results.
 
-## Phase 7 - AWS Terraform and deployment packaging (plan only)
+## Phase 7 - Complete AWS Terraform and deployment packaging
 
-**Deliver:** versioned Terraform root plus small modules for network references,
-k3s node, optional worker, storage, ECR, conditional RDS, observability/eventing,
-and optional ALB; cloud-init; Helm/manifests; backup/restore/start/stop/deploy/
-cleanup commands; cost projection and policy checks.
+**Deliver:** extend the incremental Terraform root with the remaining optional
+worker, ECR, conditional RDS, observability/eventing, and optional ALB modules;
+complete Helm/manifests and backup/restore/start/stop/deploy/cleanup commands;
+refresh cost projection and policy checks.
 
 Prepare two database profiles: `rds_gp2` and `ebs_pgvector`. A reviewed plan may
 select RDS, but permission remains unproven until an approved apply. The fallback
 profile must not require an emergency architecture change.
 
-**Exit gate:** format, validate, static security checks, tests, and reviewed plans
-pass without provisioning; projected spend is below $40 and benchmark-start
+**Exit gate:** format, validate, static security checks, tests, and reviewed
+incremental plans pass; projected spend is below $40 and benchmark-start
 projection below $36; public DB/Kubernetes API, NAT, EKS, and unbounded resources
 are rejected by policy.
 
-## Phase 8 - Explicitly approved AWS deployment
+## Phase 8 - Complete AWS deployment validation
 
 **Precondition:** refreshed `.env.aws`, repeated read-only inventory/cost check,
-reviewed final plan, and explicit user approval for the first apply.
+reviewed final incremental plan, and approval to proceed beyond Phase 1.
 
 **Deliver after approval:** foundation apply, bootstrap verification, image push,
 application deployment, smoke tests, backup, restore test, shutdown timer, cost

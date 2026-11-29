@@ -29,9 +29,10 @@ This directory contains the architectural foundation for AgentOps.
 | [ADR-023](adrs/ADR-023-openrouter-model-routing.md) | Governed OpenRouter model routing | Accepted; amended by ADR-025 |
 | [ADR-024](adrs/ADR-024-mvp-scope-freeze.md) | MVP scope freeze and change control | Accepted |
 | [ADR-025](adrs/ADR-025-zero-external-inference-budget.md) | Zero external inference budget | Accepted |
+| [ADR-026](adrs/ADR-026-aws-first-incremental-delivery.md) | AWS-first incremental delivery | Accepted |
 
 The frozen MVP is defined in [MVP scope](mvp-scope.md). Delivery order and
 phase exit gates are defined in the [implementation plan](implementation-plan.md).
 
-These records authorize architecture and documentation only. They do not
-authorize a Terraform apply or any destructive operation.
+ADR-026 and the implementation plan govern incremental provisioning. They do
+not authorize destructive operations or modification of existing lab resources.

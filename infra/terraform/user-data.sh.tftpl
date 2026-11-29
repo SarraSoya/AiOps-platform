@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export AWS_REGION='${aws_region}'
+export AWS_DEFAULT_REGION='${aws_region}'
+export S3_BUCKET='${s3_bucket}'
+export BUNDLE_KEY='${bundle_key}'
+export BUNDLE_SHA256='${bundle_sha256}'
+export DATA_VOLUME_ID='${data_volume_id}'
+export MAX_RUNTIME_HOURS='${max_runtime_hours}'
+dnf install -y awscli2 unzip
+mkdir -p /opt/agentops-bootstrap
+aws s3 cp "s3://${s3_bucket}/${bundle_key}" /opt/agentops-bootstrap/phase1.zip
+echo "${bundle_sha256}  /opt/agentops-bootstrap/phase1.zip" | sha256sum --check
+unzip -p /opt/agentops-bootstrap/phase1.zip deploy/aws/bootstrap-phase1.sh > /opt/agentops-bootstrap/bootstrap-phase1.sh
+chmod 0700 /opt/agentops-bootstrap/bootstrap-phase1.sh
+exec /opt/agentops-bootstrap/bootstrap-phase1.sh
+

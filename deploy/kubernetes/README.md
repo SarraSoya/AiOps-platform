@@ -1,4 +1,5 @@
 # Kubernetes deployment
 
-Kubernetes manifests and small Helm values overlays will be added after the
-application contracts exist. kind is the local reference; k3s is the AWS target.
+`phase1.yaml` deploys the AWS-first RAG slice to single-node k3s. Generated
+database secrets are created on the node and never committed. kind remains the
+local portability reference; k3s is the AWS target.

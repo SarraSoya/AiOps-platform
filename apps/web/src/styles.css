@@ -1,0 +1,12 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap");
+:root { color: #e7ecf3; background: #08111d; font-family: "DM Sans", sans-serif; }
+* { box-sizing: border-box; } body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 85% 15%, #173e3d 0, transparent 30%), #08111d; }
+main { width: min(1180px, 92vw); margin: 0 auto; padding: 64px 0 32px; } header { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; margin-bottom: 48px; }
+.eyebrow, .step { color: #65e6bd; font: 700 12px "Space Mono"; letter-spacing: .14em; } h1 { max-width: 720px; font-size: clamp(42px, 6vw, 76px); letter-spacing: -.05em; line-height: .98; margin: 12px 0 20px; }
+.lede { color: #9aaabd; font-size: 18px; max-width: 620px; } .health { border: 1px solid #31445a; border-radius: 999px; padding: 10px 14px; font: 12px "Space Mono"; white-space: nowrap; } .health.ready { border-color: #2b8067; color: #65e6bd; }
+.grid { display: grid; grid-template-columns: .9fr 1.1fr; gap: 20px; } .panel { background: rgba(15, 29, 45, .88); border: 1px solid #22364c; border-radius: 20px; padding: 28px; box-shadow: 0 28px 60px rgba(0,0,0,.18); }
+h2 { font-size: 25px; margin: 8px 0 24px; } form { display: grid; gap: 12px; } input, textarea { width: 100%; border: 1px solid #31445a; background: #0a1725; color: #e7ecf3; border-radius: 10px; padding: 14px; } textarea { min-height: 96px; resize: vertical; font: inherit; }
+button { border: 0; background: #65e6bd; color: #07120f; font-weight: 700; padding: 13px 18px; border-radius: 10px; cursor: pointer; } button:disabled { opacity: .4; cursor: not-allowed; }
+.documents { margin-top: 24px; display: grid; gap: 8px; } .document { display: flex; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid #203347; } .document strong { color: #f6c453; font: 11px "Space Mono"; text-transform: uppercase; } .document strong.ready { color: #65e6bd; }
+.answer { min-height: 130px; margin-top: 22px; padding: 18px; border-left: 3px solid #65e6bd; background: #0a1725; line-height: 1.65; color: #cbd7e5; } .citations { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; } .citations span { font: 11px "Space Mono"; background: #183f3c; color: #8cf0d1; padding: 7px 9px; border-radius: 5px; }
+.muted, footer { color: #7f91a5; } footer { font: 12px "Space Mono"; margin-top: 20px; } @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } header { flex-direction: column; } main { padding-top: 36px; } }
