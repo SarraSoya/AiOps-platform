@@ -1,6 +1,6 @@
 # ADR-021: Evaluation conditions and release gates
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-027
 - Date: 2026-11-29
 
 ## Context

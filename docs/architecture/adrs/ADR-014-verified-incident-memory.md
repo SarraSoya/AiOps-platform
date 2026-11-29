@@ -1,6 +1,6 @@
 # ADR-014: Verified incident memory
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-027 and ADR-028
 - Date: 2026-11-29
 
 ## Context

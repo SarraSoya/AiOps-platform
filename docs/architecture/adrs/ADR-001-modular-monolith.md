@@ -1,6 +1,6 @@
 # ADR-001: Modular monolith with process separation
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-027
 - Date: 2026-11-27
 
 ## Context

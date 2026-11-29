@@ -1,6 +1,6 @@
 # ADR-012: Deterministic incident orchestration
 
-- Status: Accepted
+- Status: Accepted historical; orchestration mechanism superseded by ADR-027, business states and bounds retained
 - Date: 2026-11-29
 
 ## Context

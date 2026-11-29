@@ -1,6 +1,20 @@
 {
   "$schema": "./agentops.schema.json",
   "environment": "development",
+  "orchestration": {
+    "mode": "multi_agent",
+    "max_reasoning_rounds": 3,
+    "max_tool_calls": 8,
+    "max_llm_calls": 2,
+    "max_execution_seconds": 180,
+    "recursion_limit": 24
+  },
+  "observability": {
+    "langfuse_enabled": false,
+    "export_in_automated_tests": false,
+    "max_attribute_bytes": 8192,
+    "sample_rate": 1.0
+  },
   "inference": {
     "external_budget_usd": 0,
     "automated_test_mode": "mock",

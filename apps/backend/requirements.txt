@@ -4,4 +4,7 @@ psycopg[binary]==3.2.4
 python-multipart==0.0.20
 uvicorn[standard]==0.34.0
 boto3==1.35.92
+langgraph==1.2.24
+langgraph-checkpoint-postgres==3.2.1
+langfuse==5.2.0
 

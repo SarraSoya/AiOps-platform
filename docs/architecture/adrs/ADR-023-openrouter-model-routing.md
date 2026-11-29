@@ -1,6 +1,6 @@
 # ADR-023: Governed OpenRouter model routing
 
-- Status: Accepted; amended by ADR-025
+- Status: Accepted; amended by ADR-025, ADR-027, and ADR-028
 - Date: 2026-11-29
 
 ## Context

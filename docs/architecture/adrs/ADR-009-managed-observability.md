@@ -1,6 +1,6 @@
 # ADR-009: Managed OpenTelemetry and CloudWatch observability
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-028
 - Date: 2026-11-29
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR-024: MVP scope freeze and change control
 
-- Status: Accepted
+- Status: Accepted; scope revision explicitly authorized by ADR-027 and ADR-028
 - Date: 2026-11-29
 
 ## Context

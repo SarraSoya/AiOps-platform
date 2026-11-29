@@ -1,0 +1,63 @@
+# ADR-027: LangGraph controlled multi-agent orchestration
+
+- Status: Accepted
+- Date: 2026-11-29
+- Supersedes: ADR-012 orchestration mechanism
+- Amends: ADR-001, ADR-013, ADR-014, ADR-015, ADR-020, ADR-021, ADR-023, ADR-024
+
+## Context
+
+The original MVP planned one custom controller with bounded LLM hypothesis
+steps. The approved revision requires two specialized agents while preserving
+deterministic authorization, bounded execution, durable recovery, and the
+modular monolith.
+
+## Decision
+
+Use LangGraph `StateGraph` inside the existing Python backend. The graph has two
+LLM-capable nodes only:
+
+- `investigation_agent` retrieves compatible verified memory and produces
+  structured hypotheses with supporting, contradicting, and missing evidence.
+- `remediation_agent` consumes the investigation result and proposes typed
+  actions with expected outcome, risk, rollback, and alternatives.
+
+Deterministic nodes own intake, triage, evidence scoring, risk classification,
+authorization, execution, verification, rollback, escalation, and memory
+publication. There is no LLM supervisor, recursive delegation, free-form agent
+chat, arbitrary shell, SQL, Kubernetes, or AWS tool.
+
+Use `langgraph==1.2.24` and
+`langgraph-checkpoint-postgres==3.2.1`. Production graphs compile with
+`PostgresSaver`; setup uses autocommit and dictionary rows, strict MessagePack
+deserialization is enabled, and the incident UUID is the checkpoint thread ID.
+LangGraph checkpoints are resumable execution snapshots. The existing
+PostgreSQL incident, evidence, approval, action, verification, memory, and audit
+tables remain authoritative business records. Nodes write authoritative records
+idempotently before returning checkpoint updates, so a replay cannot repeat a
+side effect.
+
+The shared state is typed and carries identifiers and bounded structured data,
+not raw credentials or unbounded logs. Both agents share the existing maximum
+of three reasoning rounds, eight tool calls, two LLM calls, and three minutes.
+Graph recursion is capped. R2 uses `interrupt()` after the approval request is
+durably recorded and resumes with `Command(resume=...)`; R3 terminates rejected.
+
+Retain a deterministic single-agent compatibility graph as an evaluation
+configuration, not a service.
+
+## Consequences
+
+- ADR-012's custom orchestration implementation is superseded; its business
+  states and deterministic ownership rules remain binding.
+- Specialization can be compared experimentally without expanding execution
+  authority.
+- Checkpoint retention and schema compatibility require operational controls.
+- LangGraph failure cannot authorize or execute an action outside the policy
+  engine.
+
+## References
+
+- [LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)
+- [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
+- [LangGraph interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts)

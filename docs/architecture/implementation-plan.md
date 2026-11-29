@@ -68,14 +68,20 @@ update the baseline.
 
 ## Phase 4 - Agentic investigation and safe remediation
 
-**Deliver:** persisted state machine, leased orchestration jobs, typed read-only
-tools, evidence graph/scoring, bounded LLM hypothesis step, incident timeline,
-verified memory, risk policy, approval flow, pod-recreate executor, verification,
-rollback, and audit ledger.
+**Deliver:** the ADR-027 LangGraph workflow with PostgreSQL checkpointing;
+specialized Investigation and Remediation agents; a single-agent evaluation
+configuration; typed read-only tools; evidence graph/scoring; incident timeline;
+verified memory; deterministic risk policy, approval interrupt/resume,
+pod-recreate executor, verification, rollback, and audit ledger. Backfill the
+ADR-028 Langfuse observation boundary around the completed model, RAG,
+correlation, retrieval, tool, guardrail, and graph paths without enabling cloud
+export in automated tests.
 
-**Exit gate:** crash/restart resumes every state safely; unsupported claims become
-`INCONCLUSIVE`; R2 waits, R3 rejects, duplicate execution is harmless, and only a
-verified incident enters memory.
+**Exit gate:** crash/restart resumes every graph node safely; unsupported claims
+become `INCONCLUSIVE`; shared reasoning/tool/LLM/time budgets hold across both
+agents; R2 interrupts and resumes only with an exact valid approval; R3 rejects;
+duplicate execution is harmless; only a verified incident enters memory; and
+Langfuse failure or disabled export cannot alter workflow results.
 
 ## Phase 5 - Chaos Laboratory
 
@@ -91,8 +97,9 @@ ground truth before evaluation closes.
 
 **Deliver:** scenario manifests, deterministic mock replay fixtures, kind runner,
 blinded scoring, integrity checks, zero-external-cost assertions, reports, and the
-twelve-scenario suite for alert-only, rules, hybrid, and hybrid-plus-memory
-configurations. Add separately labelled, manually enabled free-model AI-quality
+twelve-scenario suite for alert-only, rules-only, single-agent without/with
+memory, and multi-agent without/with memory configurations. Add separately
+labelled, manually enabled free-model AI-quality
 runs that group results by the actual selected model.
 
 **Exit gate:** replay and kind repetitions produce complete manifests and valid

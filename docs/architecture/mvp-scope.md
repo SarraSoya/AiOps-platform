@@ -1,8 +1,8 @@
 # AgentOps MVP Scope (Frozen)
 
-- Version: 1.1
+- Version: 1.2
 - Frozen: 2026-11-29
-- Authority: ADR-024, amended by ADR-025
+- Authority: ADR-024, amended by ADR-025, ADR-027, and ADR-028
 
 ## Product outcome
 
@@ -51,14 +51,18 @@ authorized action, verify recovery, and retain only verified incident memory.
 
 ### AgentOps control plane
 
-- One PostgreSQL-backed deterministic orchestrator, bounded reasoning, typed
-  read-only investigation tools, evidence scoring, and explainable timelines.
+- One PostgreSQL-checkpointed LangGraph workflow inside the modular monolith,
+  with specialized Investigation and Remediation agents, bounded reasoning,
+  typed read-only tools, evidence scoring, and explainable timelines.
 - Verified incident memory using PostgreSQL/pgvector and immutable S3 evidence.
 - Risk levels R0-R3, human approval for R2, R3 forbidden, and one MVP R1
   self-heal: recreate one unhealthy stateless application pod within bounds.
 - Three healthy one-minute verification windows, rollback, circuit breakers,
   audit ledger, and manual escalation on uncertainty.
 - AWS access only through the non-agent broker and the allowlists in ADR-011.
+- Optional Langfuse Cloud free-tier traces for sanitized LLM, retrieval, agent
+  handoff, tool, guardrail, authorization, execution, and verification
+  provenance. Langfuse is never an execution dependency.
 
 ### Model gateway
 
@@ -87,8 +91,9 @@ authorized action, verify recovery, and retain only verified incident memory.
   control plane, and production-grade high availability.
 - Always-on ALB, public database or Kubernetes API, managed Prometheus/Grafana,
   and redundant observability stacks.
-- Multi-agent swarms, recursive delegation, a workflow engine, autonomous AWS
-  changes, arbitrary shell tools, or general-purpose Kubernetes/AWS credentials.
+- Multi-agent swarms, LLM supervisors, recursive delegation, unrestricted agent
+  collaboration, autonomous AWS changes, arbitrary shell tools, or
+  general-purpose Kubernetes/AWS credentials.
 - RDS/node destructive chaos, AWS FIS, data corruption, uncontrolled load tests,
   and simultaneous experiments.
 - Model fine-tuning, a custom model router, every paid inference route, automatic
@@ -105,8 +110,9 @@ The MVP is complete only when:
 2. Upload, ingestion, retrieval, streaming answer, and citations work end to end.
 3. Each of the ten metric series and the incident queue path is observable, and
    a critical injected fault is persisted as an incident within two minutes.
-4. At least one scenario completes detection, evidence-backed RCA, bounded R1
-   recovery, three-window verification, and verified-memory publication.
+4. At least one controlled two-agent scenario completes detection,
+   evidence-backed RCA, bounded R1 recovery, three-window verification, and
+   verified-memory publication with crash-safe LangGraph checkpoints.
 5. R2 remains approval-gated, R3 is rejected, duplicate events/actions are safe,
    and uncertainty escalates instead of inventing evidence.
 6. Chaos deadlines and independent cleanup work after a controller/pod failure.
@@ -118,3 +124,5 @@ The MVP is complete only when:
 9. External inference spend is exactly $0, every real-model request has hard
    zero-price ceilings, and free-quota exhaustion cannot trigger paid fallback.
 10. Backup and restore are demonstrated, and parked resources/costs are reported.
+11. Langfuse export is sanitized, bounded, free-tier only, disabled in automated
+    tests, and non-blocking when unavailable.

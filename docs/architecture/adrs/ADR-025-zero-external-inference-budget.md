@@ -1,6 +1,6 @@
 # ADR-025: Zero external inference budget
 
-- Status: Accepted
+- Status: Accepted; observability amendment in ADR-028 preserves the zero budget
 - Date: 2026-11-29
 - Amends: ADR-007, ADR-012, ADR-022, ADR-023, and ADR-024 MVP scope
 

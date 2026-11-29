@@ -1,6 +1,6 @@
 # ADR-022: Benchmark cost and validity controls
 
-- Status: Accepted
+- Status: Accepted; amended by ADR-028
 - Date: 2026-11-29
 
 ## Context
