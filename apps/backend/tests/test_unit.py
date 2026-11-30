@@ -335,7 +335,9 @@ class KubernetesExecutorTests(unittest.TestCase):
             )
 
         action = Action("recreate_pod", "target-app", "rag-api", {"incident_id": "i-1"})
-        result = KubernetesHealthVerifier(httpx.MockTransport(handler), interval_seconds=0)(action)
+        result = KubernetesHealthVerifier(
+            httpx.MockTransport(handler), interval_seconds=0, recovery_grace_seconds=0
+        )(action)
         self.assertEqual(result, {"healthy_windows": 3, "resolved": True})
 
 

@@ -73,6 +73,7 @@ class KubernetesHealthVerifier:
         transport: httpx.BaseTransport | None = None,
         *,
         interval_seconds: int | None = None,
+        recovery_grace_seconds: int | None = None,
     ) -> None:
         executor = KubernetesPodRecreator(transport)
         self.base_url = executor.base_url
@@ -82,6 +83,10 @@ class KubernetesHealthVerifier:
         self.interval_seconds = (
             int(os.getenv("VERIFICATION_WINDOW_SECONDS", "60"))
             if interval_seconds is None else interval_seconds
+        )
+        self.recovery_grace_seconds = (
+            int(os.getenv("VERIFICATION_RECOVERY_GRACE_SECONDS", "90"))
+            if recovery_grace_seconds is None else recovery_grace_seconds
         )
 
     def __call__(self, action: Action) -> dict[str, Any]:
@@ -96,7 +101,41 @@ class KubernetesHealthVerifier:
             transport=self.transport,
             timeout=10,
         ) as client:
-            for sample in range(3):
+            recovery_deadline = time.monotonic() + self.recovery_grace_seconds
+            while True:
+                deployment = client.get(
+                    f"/apis/apps/v1/namespaces/target-app/deployments/{quote(action.workload, safe='')}"
+                )
+                deployment.raise_for_status()
+                body = deployment.json()
+                desired = int(body.get("spec", {}).get("replicas", 1))
+                available = int(body.get("status", {}).get("availableReplicas", 0))
+                observed = int(body.get("status", {}).get("observedGeneration", 0))
+                generation = int(body.get("metadata", {}).get("generation", 1))
+                pods = client.get(
+                    "/api/v1/namespaces/target-app/pods",
+                    params={"labelSelector": f"app={action.workload}"},
+                )
+                pods.raise_for_status()
+                items = pods.json().get("items", [])
+                pods_ready = len(items) >= desired and all(
+                    any(
+                        condition.get("type") == "Ready" and condition.get("status") == "True"
+                        for condition in item.get("status", {}).get("conditions", [])
+                    )
+                    and not item.get("metadata", {}).get("deletionTimestamp")
+                    for item in items
+                )
+                if available < desired or observed < generation or not pods_ready:
+                    if time.monotonic() >= recovery_deadline:
+                        return {"healthy_windows": 0, "resolved": False}
+                    time.sleep(min(5, max(self.recovery_grace_seconds, 0)))
+                    continue
+                healthy_windows += 1
+                break
+            for _ in range(2):
+                if self.interval_seconds:
+                    time.sleep(self.interval_seconds)
                 deployment = client.get(
                     f"/apis/apps/v1/namespaces/target-app/deployments/{quote(action.workload, safe='')}"
                 )
@@ -123,6 +162,4 @@ class KubernetesHealthVerifier:
                 if available < desired or observed < generation or not pods_ready:
                     break
                 healthy_windows += 1
-                if sample < 2 and self.interval_seconds:
-                    time.sleep(self.interval_seconds)
         return {"healthy_windows": healthy_windows, "resolved": healthy_windows == 3}
