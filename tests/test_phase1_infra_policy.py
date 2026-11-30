@@ -14,11 +14,22 @@ class Phase1InfrastructurePolicyTests(unittest.TestCase):
         for resource in (
             'resource "aws_nat_gateway"',
             'resource "aws_eks_cluster"',
-            'resource "aws_lb"',
-            'resource "aws_db_instance"',
-            'resource "aws_ecr_repository"',
         ):
             self.assertNotIn(resource, TF)
+
+    def test_phase7_services_are_explicitly_gated_off_by_default(self) -> None:
+        variables = (ROOT / "infra" / "terraform" / "variables.tf").read_text(encoding="utf-8")
+        for name in ("enable_ecr", "enable_optional_worker", "enable_optional_alb"):
+            block = re.search(rf'variable "{name}" \{{([\s\S]*?)\n\}}', variables)
+            self.assertIsNotNone(block)
+            self.assertRegex(block.group(1), r"default\s*=\s*false")
+        self.assertIn('default     = "ebs_pgvector"', variables)
+
+    def test_conditional_database_is_private_encrypted_and_bounded(self) -> None:
+        self.assertRegex(TF, r"publicly_accessible\s*=\s*false")
+        self.assertRegex(TF, r"storage_encrypted\s*=\s*true")
+        self.assertRegex(TF, r"max_allocated_storage\s*=\s*20")
+        self.assertRegex(TF, r"deletion_protection\s*=\s*true")
 
     def test_metadata_credentials_are_host_bounded(self) -> None:
         self.assertRegex(TF, r'http_tokens\s*=\s*"required"')

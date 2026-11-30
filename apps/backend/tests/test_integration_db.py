@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 import unittest
 import uuid
+import tempfile
+from datetime import datetime, timedelta, timezone
 
 from agentops.db import (
     claim_job,
@@ -14,6 +16,10 @@ from agentops.db import (
 )
 from agentops.model_gateway import ModelGateway
 from agentops.incidents import intake_event
+from agentops.workflow import postgres_workflow
+from agentops.workflow_repository import PostgresWorkflowRepository
+from agentops.chaos import ChaosManager, ChaosManifest, sign_manifest
+from langgraph.types import Command
 
 
 @unittest.skipUnless(os.getenv("DATABASE_URL"), "DATABASE_URL is required")
@@ -111,6 +117,98 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 "SELECT occurrence_count FROM incidents WHERE id=%s", (first_id,)
             ).fetchone()
         self.assertEqual(row["occurrence_count"], 1)
+
+    def test_postgres_checkpoint_restart_and_verified_memory(self) -> None:
+        incident_id = uuid.uuid4()
+        with connect() as connection:
+            connection.execute(
+                "INSERT INTO incidents (id, fingerprint, state, severity, component, title, last_event_at) "
+                "VALUES (%s, %s, 'DETECTED', 'critical', 'rag-api', 'checkpoint-test', now())",
+                (incident_id, __import__("hashlib").sha256(str(incident_id).encode()).hexdigest()),
+            )
+        calls: list[str] = []
+        initial = {
+            "incident_id": str(incident_id),
+            "component": "rag-api",
+            "evidence": [{"id": "e1", "direct": True, "supports": True, "unhealthy": True, "cause": "readiness failure"}],
+            "verification": {"healthy_windows": 3},
+            "budget": {"reasoning_rounds": 0, "tool_calls": 0, "llm_calls": 0},
+            "executed_action_ids": [],
+        }
+        config = {"configurable": {"thread_id": str(incident_id)}, "recursion_limit": 24}
+        with postgres_workflow(
+            executor=lambda action: calls.append(action.action_hash) or {"status": "completed", "action_hash": action.action_hash},
+            repository=PostgresWorkflowRepository(),
+        ) as graph:
+            result = graph.invoke(initial, config)
+        self.assertEqual(result["workflow_state"], "RESOLVED")
+        self.assertEqual(len(calls), 1)
+        with connect() as connection:
+            memory = connection.execute(
+                "SELECT incident_id FROM verified_incident_memory WHERE incident_id=%s", (incident_id,)
+            ).fetchone()
+        self.assertIsNotNone(memory)
+
+    def test_postgres_r2_interrupt_resumes_after_graph_reconstruction(self) -> None:
+        thread_id = str(uuid.uuid4())
+        initial = {
+            "incident_id": thread_id,
+            "component": "rag-api",
+            "requested_action_type": "scale_workload",
+            "evidence": [{"id": "e1", "direct": True, "supports": True, "unhealthy": True}],
+            "verification": {"healthy_windows": 3},
+            "budget": {"reasoning_rounds": 0, "tool_calls": 0, "llm_calls": 0},
+            "executed_action_ids": [],
+        }
+        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 24}
+        with postgres_workflow(executor=lambda _: {"status": "completed"}) as graph:
+            paused = graph.invoke(initial, config)
+        payload = paused["__interrupt__"][0].value
+        with postgres_workflow(executor=lambda _: {"status": "completed"}) as rebuilt:
+            result = rebuilt.invoke(
+                Command(resume={
+                    "approved": True,
+                    "action_hash": payload["action_hash"],
+                    "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                }),
+                config,
+            )
+        self.assertEqual(result["workflow_state"], "RESOLVED")
+
+    def test_signed_chaos_lease_is_exclusive_and_cleanup_is_verified(self) -> None:
+        key = "integration-chaos-key-" + "x" * 32
+        manifest = ChaosManifest(
+            fault="latency",
+            target="rag-api",
+            duration_seconds=1,
+            seed=uuid.uuid4().int % 2_147_483_647,
+            parameters={"milliseconds": 10},
+            expected_signals=["latency rises"],
+            detection_deadline_seconds=60,
+            abort_conditions=["API unavailable"],
+            cleanup=["lease expires"],
+            verification=["latency normal"],
+        )
+        with tempfile.TemporaryDirectory() as lease_dir:
+            manager = ChaosManager(key, lease_dir)
+            started = manager.start(manifest, sign_manifest(manifest, key), manifest.manifest_hash)
+            self.assertEqual(started["state"], "ACTIVE")
+            second = manifest.model_copy(update={"seed": (manifest.seed + 1) % 2_147_483_647})
+            with self.assertRaises(RuntimeError):
+                manager.start(second, sign_manifest(second, key), second.manifest_hash)
+            with connect() as connection:
+                connection.execute(
+                    "UPDATE chaos_experiments SET expires_at=now()-interval '1 second' WHERE id=%s",
+                    (started["id"],),
+                )
+            self.assertEqual(manager.expire_and_verify(), 1)
+            with connect() as connection:
+                row = connection.execute(
+                    "SELECT state, cleanup_verified FROM chaos_experiments WHERE id=%s",
+                    (started["id"],),
+                ).fetchone()
+            self.assertEqual(row["state"], "COMPLETED")
+            self.assertTrue(row["cleanup_verified"])
 
 
 if __name__ == "__main__":

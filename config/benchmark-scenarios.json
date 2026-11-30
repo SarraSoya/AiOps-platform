@@ -1,0 +1,17 @@
+{
+  "suite_version": "mvp-12-v1",
+  "scenarios": [
+    {"id":"api-latency","failure_class":"latency","component":"rag-api","severity":"critical","expected_cause":"bounded request latency","expected_action":"none"},
+    {"id":"api-errors","failure_class":"error_rate","component":"rag-api","severity":"critical","expected_cause":"elevated application errors","expected_action":"recreate_pod"},
+    {"id":"memory-growth","failure_class":"memory_pressure","component":"rag-api","severity":"critical","expected_cause":"bounded memory pressure","expected_action":"recreate_pod"},
+    {"id":"pod-failure","failure_class":"pod_kill","component":"rag-api","severity":"critical","expected_cause":"pod readiness failure","expected_action":"recreate_pod"},
+    {"id":"worker-failure","failure_class":"worker_failure","component":"ingestion-worker","severity":"critical","expected_cause":"ingestion worker unavailable","expected_action":"recreate_pod"},
+    {"id":"lease-recovery","failure_class":"lease_expiry","component":"ingestion-worker","severity":"warning","expected_cause":"expired ingestion lease","expected_action":"none"},
+    {"id":"database-latency","failure_class":"database_latency","component":"rag-api","severity":"critical","expected_cause":"database path latency","expected_action":"none"},
+    {"id":"model-failure","failure_class":"model_failure","component":"rag-api","severity":"warning","expected_cause":"free model capacity unavailable","expected_action":"none"},
+    {"id":"retrieval-quality","failure_class":"rag_quality","component":"rag-api","severity":"warning","expected_cause":"insufficient retrieval evidence","expected_action":"none"},
+    {"id":"citation-integrity","failure_class":"citation_failure","component":"rag-api","severity":"critical","expected_cause":"invalid citation reference","expected_action":"none"},
+    {"id":"duplicate-event","failure_class":"duplicate_delivery","component":"rag-api","severity":"warning","expected_cause":"duplicate incident delivery","expected_action":"none"},
+    {"id":"network-delay","failure_class":"network_delay","component":"rag-api","severity":"critical","expected_cause":"application network delay","expected_action":"none"}
+  ]
+}

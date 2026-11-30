@@ -344,3 +344,65 @@ def get_incident_by_event_id(event_id: str) -> dict[str, Any] | None:
             (event_id,),
         ).fetchone()
 
+
+def get_incident(incident_id: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        incident = connection.execute(
+            "SELECT * FROM incidents WHERE id=%s", (incident_id,)
+        ).fetchone()
+        if incident is None:
+            return None
+        incident["transitions"] = list(
+            connection.execute(
+                "SELECT from_state, to_state, actor, created_at FROM incident_transitions "
+                "WHERE incident_id=%s ORDER BY created_at", (incident_id,)
+            ).fetchall()
+        )
+        incident["proposals"] = list(
+            connection.execute(
+                "SELECT id, action_hash, action_type, target, parameters, risk, status, created_at "
+                "FROM action_proposals WHERE incident_id=%s ORDER BY created_at", (incident_id,)
+            ).fetchall()
+        )
+        return incident
+
+
+def approve_action(
+    incident_id: str,
+    *,
+    action_hash: str,
+    approved: bool,
+    approver_reference: str,
+    expires_at: Any,
+) -> dict[str, Any]:
+    with connect() as connection:
+        proposal = connection.execute(
+            "SELECT id, risk FROM action_proposals "
+            "WHERE incident_id=%s AND action_hash=%s FOR UPDATE",
+            (incident_id, action_hash),
+        ).fetchone()
+        if proposal is None:
+            raise ValueError("proposal and action hash do not match this incident")
+        if proposal["risk"] != "R2":
+            raise ValueError("only R2 proposals use the approval endpoint")
+        row = connection.execute(
+            """
+            INSERT INTO approvals
+                (proposal_id, action_hash, approved, approver_reference, expires_at)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING action_hash, approved, approver_reference, expires_at, created_at
+            """,
+            (proposal["id"], action_hash, approved, approver_reference[:200], expires_at),
+        ).fetchone()
+        connection.execute(
+            "UPDATE action_proposals SET status=%s, updated_at=now() WHERE id=%s",
+            ("approved" if approved else "rejected", proposal["id"]),
+        )
+        connection.execute(
+            "UPDATE orchestration_jobs SET status='pending', next_attempt_at=now(), "
+            "lease_owner=NULL, lease_expires_at=NULL, updated_at=now() WHERE incident_id=%s",
+            (incident_id,),
+        )
+        assert row is not None
+        return row
+

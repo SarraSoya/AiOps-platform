@@ -1,0 +1,13 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: __EXPERIMENT_NAME__
+  namespace: target-app
+  labels: { app.kubernetes.io/managed-by: agentops-chaos-lab }
+spec:
+  action: pod-kill
+  mode: one
+  duration: "__DURATION_SECONDS__s"
+  selector:
+    namespaces: [target-app]
+    labelSelectors: { app: __TARGET_WORKLOAD__ }

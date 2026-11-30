@@ -1,0 +1,14 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: __EXPERIMENT_NAME__
+  namespace: target-app
+  labels: { app.kubernetes.io/managed-by: agentops-chaos-lab }
+spec:
+  action: delay
+  mode: one
+  duration: "__DURATION_SECONDS__s"
+  selector:
+    namespaces: [target-app]
+    labelSelectors: { app: __TARGET_WORKLOAD__ }
+  delay: { latency: "__LATENCY_MS__ms", correlation: "0", jitter: "0ms" }

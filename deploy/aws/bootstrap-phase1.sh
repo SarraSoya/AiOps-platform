@@ -67,6 +67,27 @@ mkdir -p /opt/agentops/source
 unzip -o /opt/agentops/phase1.zip -d /opt/agentops/source
 cd /opt/agentops/source
 
+install -m 0755 deploy/aws/agentops-chaos-watchdog.sh /usr/local/sbin/agentops-chaos-watchdog
+cat >/etc/systemd/system/agentops-chaos-watchdog.service <<'UNIT'
+[Unit]
+Description=Expire AgentOps-owned chaos lease markers
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agentops-chaos-watchdog
+UNIT
+cat >/etc/systemd/system/agentops-chaos-watchdog.timer <<'UNIT'
+[Unit]
+Description=Independent AgentOps chaos cleanup watchdog
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+Unit=agentops-chaos-watchdog.service
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now agentops-chaos-watchdog.timer
+
 image_tag="mvp-${BUNDLE_SHA256:0:12}"
 backend_image="agentops-backend:${image_tag}"
 web_image="agentops-web:${image_tag}"
@@ -80,7 +101,13 @@ if ! k3s kubectl -n target-app get secret phase1-secrets >/dev/null 2>&1; then
   database_url="postgresql://agentops:${db_password}@postgres:5432/agentops"
   k3s kubectl -n target-app create secret generic phase1-secrets \
     --from-literal="POSTGRES_PASSWORD=${db_password}" \
-    --from-literal="DATABASE_URL=${database_url}"
+    --from-literal="DATABASE_URL=${database_url}" \
+    --from-literal="CHAOS_SIGNING_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+fi
+if [[ -z "$(k3s kubectl -n target-app get secret phase1-secrets -o jsonpath='{.data.CHAOS_SIGNING_KEY}' 2>/dev/null)" ]]; then
+  chaos_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+  k3s kubectl -n target-app patch secret phase1-secrets --type merge \
+    -p "{\"stringData\":{\"CHAOS_SIGNING_KEY\":\"${chaos_key}\"}}"
 fi
 sed -e "s|__AWS_REGION__|${AWS_REGION}|g" -e "s|__S3_BUCKET__|${S3_BUCKET}|g" \
   -e "s|__INCIDENT_QUEUE_URL__|${INCIDENT_QUEUE_URL}|g" \

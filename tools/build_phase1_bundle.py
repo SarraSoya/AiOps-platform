@@ -15,6 +15,10 @@ SOURCES = (
     ROOT / "apps" / "web",
     ROOT / "deploy" / "kubernetes" / "phase1.yaml",
     ROOT / "deploy" / "aws" / "bootstrap-phase1.sh",
+    ROOT / "deploy" / "aws" / "agentops-chaos-watchdog.sh",
+    ROOT / "deploy" / "aws" / "backup-postgres.sh",
+    ROOT / "deploy" / "aws" / "restore-postgres.sh",
+    ROOT / "deploy" / "chaos",
     ROOT / "tools" / "phase1_acceptance.py",
     ROOT / "tools" / "phase3_acceptance.py",
 )
