@@ -55,3 +55,51 @@ variable "max_runtime_hours" {
   }
 }
 
+variable "enable_ecr" {
+  description = "Create the small immutable image repository only when image push is required."
+  type        = bool
+  default     = false
+}
+
+variable "enable_optional_worker" {
+  description = "Enable a private t3.medium worker for a manually approved failover experiment."
+  type        = bool
+  default     = false
+}
+
+variable "worker_join_token" {
+  description = "Untracked short-lived k3s join token used only when the optional worker is enabled."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "database_profile" {
+  description = "Select the accepted EBS PostgreSQL fallback or conditional private RDS profile."
+  type        = string
+  default     = "ebs_pgvector"
+  validation {
+    condition     = contains(["ebs_pgvector", "rds_gp2"], var.database_profile)
+    error_message = "database_profile must be ebs_pgvector or rds_gp2."
+  }
+}
+
+variable "rds_password" {
+  description = "Untracked database password required only by rds_gp2."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "enable_optional_alb" {
+  description = "Enable the operator-restricted TLS ALB only when certificate prerequisites exist."
+  type        = bool
+  default     = false
+}
+
+variable "alb_certificate_arn" {
+  description = "Existing ACM certificate for the optional TLS listener."
+  type        = string
+  default     = ""
+}
+

@@ -68,6 +68,10 @@ update the baseline.
 
 ## Phase 4 - Agentic investigation and safe remediation
 
+**Status:** Implementation complete locally on 2026-11-30; deployed acceptance
+is pending an active Learner Lab session. Evidence is recorded in
+[`docs/implementation/phase-4-to-7-report.md`](../implementation/phase-4-to-7-report.md).
+
 **Deliver:** the ADR-027 LangGraph workflow with PostgreSQL checkpointing;
 specialized Investigation and Remediation agents; a single-agent evaluation
 configuration; typed read-only tools; evidence graph/scoring; incident timeline;
@@ -85,6 +89,9 @@ Langfuse failure or disabled export cannot alter workflow results.
 
 ## Phase 5 - Chaos Laboratory
 
+**Status:** Implementation complete locally on 2026-11-30; deployed cleanup
+validation is pending an active Learner Lab session.
+
 **Deliver:** chaos UI/API, signed manifests, app-native injectors, minimal Chaos
 Mesh profiles, experiment lease/deadline, independent watchdog, cleanup proof,
 ground-truth isolation, and experiment annotations.
@@ -94,6 +101,9 @@ the main controller is killed, concurrency is one, and AgentOps cannot read
 ground truth before evaluation closes.
 
 ## Phase 6 - Evaluation harness
+
+**Status:** Offline deterministic replay complete on 2026-11-30 (720 valid
+runs, $0 external inference); kind/AWS repetitions remain pending.
 
 **Deliver:** scenario manifests, deterministic mock replay fixtures, kind runner,
 blinded scoring, integrity checks, zero-external-cost assertions, reports, and the
@@ -107,6 +117,10 @@ statistics; cleanup/telemetry faults invalidate runs; diagnostic failures remain
 visible as valid failed results.
 
 ## Phase 7 - Complete AWS Terraform and deployment packaging
+
+**Status:** Packaging, static policy, formatting, and validation complete on
+2026-11-30. The incremental AWS plan/apply is blocked by the lab explicit deny;
+all new optional services remain disabled.
 
 **Deliver:** extend the incremental Terraform root with the remaining optional
 worker, ECR, conditional RDS, observability/eventing, and optional ALB modules;
@@ -124,6 +138,9 @@ are rejected by policy.
 
 ## Phase 8 - Complete AWS deployment validation
 
+**Status:** Blocked pending a refreshed active Learner Lab session. No write was
+attempted after read-only inventory calls returned an explicit deny.
+
 **Precondition:** refreshed `.env.aws`, repeated read-only inventory/cost check,
 reviewed final incremental plan, and approval to proceed beyond Phase 1.
 
@@ -138,6 +155,9 @@ restore is proven, actual hourly/persistent costs are recorded, and shutdown/
 cleanup commands are tested non-destructively before use.
 
 ## Phase 9 - Bounded AWS validation and handoff
+
+**Status:** Runbook and known-limitations handoff are drafted; bounded AWS
+validation and final acceptance remain pending Phase 8.
 
 **Deliver:** manually approved critical scenario runs, optional worker/ALB failover
 experiment only when prerequisites and budget permit, results package, cost
