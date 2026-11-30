@@ -4,6 +4,7 @@ import math
 import time
 import unittest
 import uuid
+import os
 from datetime import datetime, timedelta, timezone
 
 from agentops.db import chunk_text
@@ -28,6 +29,7 @@ from agentops.workflow import build_workflow
 from agentops.kube_executor import KubernetesHealthVerifier, KubernetesPodRecreator
 from agentops.chaos import ChaosManifest, sign_manifest, validate_blast_radius, verify_manifest
 from agentops.benchmark import CONFIGURATIONS, load_suite, run_scenario
+from agentops.r1_acceptance import main as live_r1_acceptance
 from pathlib import Path
 import httpx
 from langgraph.checkpoint.memory import InMemorySaver
@@ -317,6 +319,15 @@ class KubernetesExecutorTests(unittest.TestCase):
         executor = KubernetesPodRecreator(httpx.MockTransport(lambda _: httpx.Response(500)))
         with self.assertRaises(PermissionError):
             executor(Action("delete_database", "target-app", "rag-api", {}))
+
+    def test_live_acceptance_runner_is_explicitly_gated(self) -> None:
+        previous = os.environ.pop("AGENTOPS_LIVE_R1_ACCEPTANCE", None)
+        try:
+            with self.assertRaises(RuntimeError):
+                live_r1_acceptance()
+        finally:
+            if previous is not None:
+                os.environ["AGENTOPS_LIVE_R1_ACCEPTANCE"] = previous
 
     def test_verification_requires_three_healthy_windows(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
