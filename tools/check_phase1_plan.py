@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -28,6 +29,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Enforce the Phase 1 Terraform allowlist")
     parser.add_argument("plan", type=Path)
     parser.add_argument("--expected-create-count", type=int)
+    parser.add_argument(
+        "--allow-bundle-replacement",
+        action="store_true",
+        help="Allow only the versioned aws_s3_object.bundle deployment update",
+    )
     args = parser.parse_args()
     plan = args.plan.resolve()
     result = subprocess.run(
@@ -49,7 +55,13 @@ def main() -> int:
     for change in changes:
         actions = change["change"]["actions"]
         resource_type = change["type"]
-        if actions != ["create"]:
+        bundle_replacement = (
+            args.allow_bundle_replacement
+            and change["address"] == "aws_s3_object.bundle"
+            and resource_type == "aws_s3_object"
+            and actions == ["delete", "create"]
+        )
+        if actions != ["create"] and not bundle_replacement:
             errors.append(f"{change['address']} has forbidden actions {actions}")
         if resource_type not in ALLOWED:
             errors.append(f"{change['address']} has forbidden type {resource_type}")
@@ -63,10 +75,7 @@ def main() -> int:
         for error in errors:
             print(f"- {error}")
         return 1
-    print(
-        f"Phase 1 plan accepted: {len(changes)} creates, 0 changes, 0 destroys; "
-        "all types allowlisted."
-    )
+    print(f"Phase 1 plan accepted: {len(changes)} allowlisted resource changes.")
     return 0
 
 

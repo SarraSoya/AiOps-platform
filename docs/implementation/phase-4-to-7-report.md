@@ -2,9 +2,9 @@
 
 - Date: 2026-11-30
 - External inference cost: $0
-- AWS additions applied: none
-- Deployment status: local gates complete; AWS redeployment blocked by the
-  Learner Lab explicit-deny policy observed on 2026-11-29/30.
+- AWS additions applied: no optional services; the existing Terraform-managed
+  EBS/k3s profile received versioned deployment bundles only.
+- Deployment status: deployed gates complete.
 
 ## Delivered
 
@@ -25,18 +25,27 @@
   and an operator-restricted TLS ALB. Format and validate pass; the default EBS
   profile remains selected.
 
-## Local evidence
+## Verification evidence
 
-- 39 Python policy/unit tests pass.
+- 41 local Python policy/unit tests pass.
+- The deployed database/integration suite passes against PostgreSQL and k3s.
+- PostgreSQL checkpoints survived graph reconstruction; the exact R2 approval
+  resumed only the bound action. Live R1 pod recovery resolved after three
+  healthy verification windows and published verified memory.
+- Experiment `7cc24d8e-0ad2-489a-9c68-9b59b0d79412` self-expired with the
+  chaos controller deliberately scaled to zero. The independent host watchdog
+  removed the lease, after which the restored controller recorded `COMPLETED`
+  and `cleanup_verified=true`.
 - Project links, secret checks, credentials checks, and zero-cost policy pass.
 - Terraform formatting and validation pass.
 - The React production bundle builds successfully.
-- The deterministic deployment bundle builds with a stable SHA-256 digest.
+- The final deterministic deployment bundle SHA-256 is
+  `dedfe54a18a936692f5d7ffe067ac77673d20e2e84be1a093ee3c352869e7749`.
 
-## Remaining deployed gates
+## Deliberately disabled options
 
-The current Learner Lab role authenticates but explicitly denies EC2 inventory,
-S3 inventory, Cost Explorer, and IAM simulation. No write was attempted after
-that result. A refreshed active lab session is required to deploy migrations
-004-006 and run the real PostgreSQL checkpoint, approval/resume, R1 pod recovery,
-chaos cleanup, backup/restore, and final deployed acceptance gates.
+Langfuse export remains off because no free-tier credentials were supplied; its
+failure-isolated boundary was tested. Chaos Mesh custom resources are packaged,
+but the optional cluster extension was not installed; the MVP's bounded
+application fault and independent cleanup path was tested live. RDS, ALB, ECR,
+and the private worker remain off.

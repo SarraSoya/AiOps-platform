@@ -19,9 +19,11 @@
 3. Run `terraform -chdir=infra/terraform fmt -check` and
    `terraform -chdir=infra/terraform validate`.
 4. Build the deterministic bundle with `python tools/build_phase1_bundle.py`.
-5. Review a saved Terraform plan with `python tools/check_phase1_plan.py`.
-   Any destroy, replacement, public database, NAT, EKS, or unplanned optional
-   feature is a stop condition.
+5. Review an initial saved Terraform plan with
+   `python tools/check_phase1_plan.py PLAN`. For an application-only update, use
+   `--allow-bundle-replacement`; this permits only the versioned
+   `aws_s3_object.bundle` replacement. Any other destroy, replacement, public
+   database, NAT, EKS, or unplanned optional feature is a stop condition.
 6. Apply only the reviewed saved plan. The normal application update uses the
    existing private S3 bundle and SSM bootstrap path.
 7. Confirm every deployment rollout, then run database integration and deployed
@@ -70,7 +72,7 @@ and R3 is forbidden. A missing or ambiguous evidence chain must end as
   minimal installation before Kubernetes network experiments can run.
 - Langfuse is optional and currently disabled without user-supplied free-tier
   credentials. CloudWatch remains the operational source of truth.
-- Cost Explorer is commonly denied in Learner Lab, so the prospective ledger
-  and later lab billing reconciliation are both required.
+- Cost Explorer data can be delayed or estimated in Learner Lab, so the
+  prospective ledger and later lab billing reconciliation are both required.
 - The RDS and ALB profiles are conditional and have not been authorized or
   applied. The EBS PostgreSQL profile is the supported fallback.

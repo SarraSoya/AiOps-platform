@@ -6,10 +6,11 @@ in [`docs/architecture`](docs/architecture/README.md).
 
 ## Current phase
 
-Phase 1 is complete. The AWS RAG vertical slice passed its deployed acceptance
-gates and its EC2 node is stopped. The private versioned S3 bucket and 50 GiB of
-encrypted gp3 storage are retained for the next approved phase. See the
-[Phase 1 report](docs/implementation/phase-1-report.md).
+The frozen MVP is complete and its AWS node is parked. The RAG slice, governed
+zero-cost model gateway, managed incident path, controlled LangGraph recovery,
+independent chaos cleanup, deterministic evaluation, backup/restore rehearsal,
+and final drift checks passed. See the
+[final AWS report](docs/implementation/phase-8-9-report.md).
 
 ## Local checks
 

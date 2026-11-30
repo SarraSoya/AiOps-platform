@@ -68,9 +68,11 @@ update the baseline.
 
 ## Phase 4 - Agentic investigation and safe remediation
 
-**Status:** Implementation complete locally on 2026-11-30; deployed acceptance
-is pending an active Learner Lab session. Evidence is recorded in
-[`docs/implementation/phase-4-to-7-report.md`](../implementation/phase-4-to-7-report.md).
+**Status:** Complete on 2026-11-30. PostgreSQL restart/resume, exact R2 approval,
+live R1 remediation, three-window verification, and verified-memory publication
+passed on AWS. Evidence is recorded in
+[`docs/implementation/phase-4-to-7-report.md`](../implementation/phase-4-to-7-report.md)
+and the [final AWS report](../implementation/phase-8-9-report.md).
 
 **Deliver:** the ADR-027 LangGraph workflow with PostgreSQL checkpointing;
 specialized Investigation and Remediation agents; a single-agent evaluation
@@ -89,8 +91,9 @@ Langfuse failure or disabled export cannot alter workflow results.
 
 ## Phase 5 - Chaos Laboratory
 
-**Status:** Implementation complete locally on 2026-11-30; deployed cleanup
-validation is pending an active Learner Lab session.
+**Status:** Complete on 2026-11-30. Signed-manifest exclusivity and cleanup passed
+in integration tests. A live bounded fault expired while the in-cluster
+controller was stopped, and the independent host watchdog removed its lease.
 
 **Deliver:** chaos UI/API, signed manifests, app-native injectors, minimal Chaos
 Mesh profiles, experiment lease/deadline, independent watchdog, cleanup proof,
@@ -102,8 +105,10 @@ ground truth before evaluation closes.
 
 ## Phase 6 - Evaluation harness
 
-**Status:** Offline deterministic replay complete on 2026-11-30 (720 valid
-runs, $0 external inference); kind/AWS repetitions remain pending.
+**Status:** Complete on 2026-11-30 for the frozen deterministic MVP evaluation:
+720 valid replay runs across six configurations and twelve scenarios, with
+deployed integration and recovery acceptance on AWS. External inference cost
+was $0. Optional free-model quality runs were not required and remain manual.
 
 **Deliver:** scenario manifests, deterministic mock replay fixtures, kind runner,
 blinded scoring, integrity checks, zero-external-cost assertions, reports, and the
@@ -118,9 +123,10 @@ visible as valid failed results.
 
 ## Phase 7 - Complete AWS Terraform and deployment packaging
 
-**Status:** Packaging, static policy, formatting, and validation complete on
-2026-11-30. The incremental AWS plan/apply is blocked by the lab explicit deny;
-all new optional services remain disabled.
+**Status:** Complete on 2026-11-30. The reviewed EBS profile was applied and
+deployed through immutable, checksummed S3 bundles. Optional ECR, worker, RDS,
+and ALB resources remain gated off because the current phase does not require
+them.
 
 **Deliver:** extend the incremental Terraform root with the remaining optional
 worker, ECR, conditional RDS, observability/eventing, and optional ALB modules;
@@ -138,8 +144,9 @@ are rejected by policy.
 
 ## Phase 8 - Complete AWS deployment validation
 
-**Status:** Blocked pending a refreshed active Learner Lab session. No write was
-attempted after read-only inventory calls returned an explicit deny.
+**Status:** Complete on 2026-11-30. Deployment, smoke and integration tests,
+backup, destructive restore rehearsal with exact confirmation, post-restore
+acceptance, shutdown guard, and cost reconciliation all passed.
 
 **Precondition:** refreshed `.env.aws`, repeated read-only inventory/cost check,
 reviewed final incremental plan, and approval to proceed beyond Phase 1.
@@ -156,8 +163,9 @@ cleanup commands are tested non-destructively before use.
 
 ## Phase 9 - Bounded AWS validation and handoff
 
-**Status:** Runbook and known-limitations handoff are drafted; bounded AWS
-validation and final acceptance remain pending Phase 8.
+**Status:** Complete on 2026-11-30. Bounded live R1 and chaos cleanup scenarios
+passed, final Terraform drift was zero, a fresh encrypted backup was captured,
+and the managed EC2 node was parked after evidence collection.
 
 **Deliver:** manually approved critical scenario runs, optional worker/ALB failover
 experiment only when prerequisites and budget permit, results package, cost
