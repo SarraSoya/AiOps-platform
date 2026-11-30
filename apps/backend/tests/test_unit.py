@@ -5,6 +5,7 @@ import time
 import unittest
 import uuid
 import os
+import tempfile
 from datetime import datetime, timedelta, timezone
 
 from agentops.db import chunk_text
@@ -384,6 +385,19 @@ class ChaosManifestTests(unittest.TestCase):
             ChaosManifest(**{**self.manifest().model_dump(), "duration_seconds": 301})
         with self.assertRaises(ValueError):
             validate_blast_radius(self.manifest(parameters={"milliseconds": 5001}))
+
+    def test_lease_marker_is_written_with_a_bounded_expiry(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from agentops.chaos import ChaosManager
+
+        with tempfile.TemporaryDirectory() as lease_dir:
+            manager = ChaosManager("k" * 48, lease_dir)
+            experiment_id = uuid.uuid4()
+            expiry = datetime.now(timezone.utc) + timedelta(seconds=30)
+            manager._write_lease(experiment_id, expiry)
+            marker = Path(lease_dir) / f"{experiment_id}.lease"
+            self.assertTrue(marker.is_file())
+            self.assertIn(str(experiment_id), marker.read_text(encoding="ascii"))
 
 
 class BenchmarkHarnessTests(unittest.TestCase):

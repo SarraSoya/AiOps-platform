@@ -133,7 +133,10 @@ class ChaosManager:
                 "INSERT INTO chaos_audit (experiment_id, event_type, details) VALUES (%s, 'activated', %s::jsonb)",
                 (experiment_id, json.dumps({"manifest_hash": manifest.manifest_hash, "expires_at": expires.isoformat()})),
             )
-        self._write_lease(experiment_id, expires)
+            # The marker is part of activation. A permission or I/O failure
+            # rolls back the database transaction instead of leaving a
+            # partially active experiment without independent cleanup.
+            self._write_lease(experiment_id, expires)
         assert row is not None
         return dict(row)
 

@@ -79,6 +79,13 @@ spec:
   template:
     metadata: { labels: { app: rag-api, broker-client: "true" } }
     spec:
+      initContainers:
+        - name: initialize-chaos-leases
+          image: __BACKEND_IMAGE__
+          imagePullPolicy: Never
+          command: ["sh", "-c", "chown 10001:10001 /var/lib/agentops/chaos-leases && chmod 0750 /var/lib/agentops/chaos-leases"]
+          securityContext: { runAsUser: 0, allowPrivilegeEscalation: false }
+          volumeMounts: [{ name: chaos-leases, mountPath: /var/lib/agentops/chaos-leases }]
       containers:
         - name: api
           image: __BACKEND_IMAGE__
@@ -185,6 +192,13 @@ spec:
   template:
     metadata: { labels: { app: chaos-controller } }
     spec:
+      initContainers:
+        - name: initialize-chaos-leases
+          image: __BACKEND_IMAGE__
+          imagePullPolicy: Never
+          command: ["sh", "-c", "chown 10001:10001 /var/lib/agentops/chaos-leases && chmod 0750 /var/lib/agentops/chaos-leases"]
+          securityContext: { runAsUser: 0, allowPrivilegeEscalation: false }
+          volumeMounts: [{ name: chaos-leases, mountPath: /var/lib/agentops/chaos-leases }]
       containers:
         - name: controller
           image: __BACKEND_IMAGE__
