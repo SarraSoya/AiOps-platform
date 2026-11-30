@@ -19,6 +19,7 @@ SOURCES = (
     ROOT / "deploy" / "aws" / "backup-postgres.sh",
     ROOT / "deploy" / "aws" / "restore-postgres.sh",
     ROOT / "deploy" / "chaos",
+    ROOT / "config" / "benchmark-scenarios.json",
     ROOT / "tools" / "phase1_acceptance.py",
     ROOT / "tools" / "phase3_acceptance.py",
 )
