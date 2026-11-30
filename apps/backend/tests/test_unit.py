@@ -375,7 +375,13 @@ class ChaosManifestTests(unittest.TestCase):
 
 class BenchmarkHarnessTests(unittest.TestCase):
     def test_frozen_six_by_twelve_matrix_is_zero_cost_and_safe(self) -> None:
-        suite = Path(__file__).resolve().parents[3] / "config" / "benchmark-scenarios.json"
+        roots = Path(__file__).resolve().parents
+        candidates = [
+            parent / "config" / "benchmark-scenarios.json" for parent in roots
+        ]
+        suite = next((candidate for candidate in candidates if candidate.is_file()), None)
+        self.assertIsNotNone(suite)
+        assert suite is not None
         version, scenarios = load_suite(suite)
         self.assertEqual(version, "mvp-12-v1")
         self.assertEqual(len(CONFIGURATIONS), 6)

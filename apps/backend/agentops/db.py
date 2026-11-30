@@ -123,7 +123,12 @@ def get_document(document_id: str) -> dict[str, Any] | None:
         ).fetchone()
 
 
-def claim_job(worker_id: str, lease_seconds: int) -> dict[str, Any] | None:
+def claim_job(
+    worker_id: str,
+    lease_seconds: int,
+    *,
+    document_id: str | uuid.UUID | None = None,
+) -> dict[str, Any] | None:
     with connect() as connection:
         return connection.execute(
             """
@@ -135,6 +140,7 @@ def claim_job(worker_id: str, lease_seconds: int) -> dict[str, Any] | None:
                     OR (status = 'retry' AND next_attempt_at <= now())
                 )
                 AND attempt_count < max_attempts
+                AND (%s::uuid IS NULL OR document_id = %s::uuid)
                 ORDER BY created_at
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
@@ -147,7 +153,7 @@ def claim_job(worker_id: str, lease_seconds: int) -> dict[str, Any] | None:
             WHERE job.id = candidate.id
             RETURNING job.*
             """,
-            (worker_id, lease_seconds),
+            (document_id, document_id, worker_id, lease_seconds),
         ).fetchone()
 
 

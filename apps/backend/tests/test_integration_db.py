@@ -79,7 +79,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 "lease_expires_at=now() - interval '1 second' WHERE document_id=%s",
                 (document["id"],),
             )
-        claimed = claim_job("recovery-test", 30)
+        claimed = claim_job("recovery-test", 30, document_id=document["id"])
         self.assertIsNotNone(claimed)
         assert claimed is not None
         self.assertEqual(claimed["document_id"], document["id"])

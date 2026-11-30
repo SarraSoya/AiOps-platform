@@ -91,7 +91,7 @@ systemctl enable --now agentops-chaos-watchdog.timer
 image_tag="mvp-${BUNDLE_SHA256:0:12}"
 backend_image="agentops-backend:${image_tag}"
 web_image="agentops-web:${image_tag}"
-DOCKER_BUILDKIT=0 docker build --no-cache --tag "$backend_image" apps/backend
+DOCKER_BUILDKIT=0 docker build --no-cache --file apps/backend/Dockerfile --tag "$backend_image" .
 DOCKER_BUILDKIT=0 docker build --no-cache --tag "$web_image" apps/web
 docker save "$backend_image" "$web_image" | k3s ctr images import -
 
