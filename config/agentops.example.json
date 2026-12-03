@@ -18,8 +18,8 @@
   "inference": {
     "external_budget_usd": 0,
     "automated_test_mode": "mock",
-    "remote_default_mode": "auto_free",
-    "remote_fallback_mode": "free",
+    "remote_default_mode": "free",
+    "remote_fallback_mode": "controlled_error",
     "allowed_modes": [
       "mock",
       "auto_free",

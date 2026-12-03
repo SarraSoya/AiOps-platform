@@ -19,16 +19,26 @@
 3. Run `terraform -chdir=infra/terraform fmt -check` and
    `terraform -chdir=infra/terraform validate`.
 4. Build the deterministic bundle with `python tools/build_phase1_bundle.py`.
-5. Review an initial saved Terraform plan with
+5. Install or rotate the OpenRouter key without placing it in a command-line
+   argument: set `OPENROUTER_API_KEY` only in the current process (or use the
+   script's hidden prompt), then run
+   `python tools/install_openrouter_secret.py --instance-id INSTANCE_ID`. The
+   script stores the value as an SSM `SecureString`, installs it into
+   the least-privilege `target-app/openrouter-inference` Secret, and prints no
+   secret material.
+6. Review an initial saved Terraform plan with
    `python tools/check_phase1_plan.py PLAN`. For an application-only update, use
    `--allow-bundle-replacement`; this permits only the versioned
    `aws_s3_object.bundle` replacement. Any other destroy, replacement, public
    database, NAT, EKS, or unplanned optional feature is a stop condition.
-6. Apply only the reviewed saved plan. The normal application update uses the
+7. Apply only the reviewed saved plan. The normal application update uses the
    existing private S3 bundle and SSM bootstrap path.
-7. Confirm every deployment rollout, then run database integration and deployed
-   RAG acceptance. Langfuse remains disabled unless free-tier credentials have
-   been explicitly provided.
+8. Confirm every deployment rollout. The application update runs mock-only
+   automated integration tests and a separate live two-agent acceptance job.
+   Run deployed RAG acceptance and verify that all three results report a
+   non-mock provider, an actual `:free` model, positive token counts, latency,
+   and exactly zero cost. Langfuse remains disabled unless free-tier
+   credentials have been explicitly provided.
 
 ## Backup and restore
 

@@ -1,6 +1,6 @@
 # ADR-027: LangGraph controlled multi-agent orchestration
 
-- Status: Accepted
+- Status: Accepted; real tool calling revision 2026-12-01
 - Date: 2026-11-29
 - Supersedes: ADR-012 orchestration mechanism
 - Amends: ADR-001, ADR-013, ADR-014, ADR-015, ADR-020, ADR-021, ADR-023, ADR-024
@@ -21,6 +21,15 @@ LLM-capable nodes only:
   structured hypotheses with supporting, contradicting, and missing evidence.
 - `remediation_agent` consumes the investigation result and proposes typed
   actions with expected outcome, risk, rollback, and alternatives.
+
+Both nodes call the governed gateway with `openrouter/free` and a forced
+function tool. `submit_investigation` and `submit_remediation` expose strict,
+bounded JSON Schemas. Returned arguments are treated as untrusted proposals:
+the investigation node accepts only cited IDs from direct supporting evidence,
+and the remediation node accepts only the incident component in `target-app`.
+Invalid or missing calls become inconclusive or a proposal that deterministic
+authorization rejects. No model tool has direct Kubernetes, SQL, shell, AWS, or
+network authority.
 
 Deterministic nodes own intake, triage, evidence scoring, risk classification,
 authorization, execution, verification, rollback, escalation, and memory

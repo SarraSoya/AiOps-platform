@@ -1,6 +1,6 @@
 # ADR-026: AWS-first incremental delivery
 
-- Status: Accepted
+- Status: Accepted; runtime inference revised 2026-12-01
 - Date: 2026-11-29
 - Amends: ADR-003 and ADR-024 implementation sequencing only
 
@@ -26,10 +26,13 @@ volumes, one private versioned S3 bucket, and one project security group. The
 node has an eight-hour automatic shutdown deadline. It does not create an ALB,
 NAT Gateway, EKS cluster, RDS database, ECR repository, or new IAM resource.
 
-The deployed Phase 1 slice uses the deterministic `mock` generation provider
-and a pinned local CPU embedding model. This does not call an external inference
-service. Actual AWS S3, PostgreSQL/pgvector, k3s API/worker processes, and the
-React UI are exercised by the acceptance test.
+The deployed slice uses real `openrouter/free` generation through the governed
+model gateway for RAG, investigation, and remediation. The API key is installed
+as `OPENROUTER_API_KEY` in the least-privilege `openrouter-inference` Secret and is never embedded
+in a bundle or Terraform state. Automated in-cluster tests explicitly use the
+deterministic mock; separate live acceptance performs three real zero-cost calls
+and verifies actual model, provider, token, latency, tool-call, and cost records.
+Embeddings remain on the pinned local CPU model.
 
 Kind remains the local Kubernetes portability reference. It is no longer a
 mandatory predecessor to the first AWS vertical slice. Local unit tests and

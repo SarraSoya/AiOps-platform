@@ -24,6 +24,8 @@ class ZeroCostInferencePolicyTests(unittest.TestCase):
     def test_paid_fallback_is_impossible(self) -> None:
         inference = self.config["inference"]
         self.assertFalse(inference["allow_paid_fallback"])
+        self.assertEqual(inference["remote_default_mode"], "free")
+        self.assertEqual(inference["remote_fallback_mode"], "controlled_error")
         self.assertEqual(
             set(inference["allowed_modes"]),
             {"mock", "auto_free", "free", "fixed_free"},

@@ -3,10 +3,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -18,18 +23,38 @@ from .db import (
     get_incident,
     approve_action,
     get_document,
+    benchmark_dashboard,
+    command_center_overview,
+    incident_observatory,
     list_documents,
     list_incidents,
+    list_verified_memory,
     migrate,
+    record_api_request,
     record_model_call,
     record_query,
+    request_metrics,
     retrieve,
 )
-from .grounding import GroundingError, mock_generate
-from .model_gateway import ModelGateway
+from .grounding import (
+    GroundingError,
+    StructuredAnswerDelta,
+    grounded_prompt,
+    grounded_response_format,
+    parse_structured_grounded_answer,
+)
+from .model_gateway import GatewayError, runtime_gateway
 from .object_store import BrokerObjectStore
-from .telemetry import telemetry
-from .chaos import ChaosManager, ChaosManifest
+from .telemetry import sanitize, telemetry
+from .chaos import (
+    ChaosManager,
+    ChaosManifest,
+    prepare_scenario,
+    scenario_catalog,
+    sign_manifest,
+)
+from .runtime_status import broker_json, infrastructure_status, kubernetes_status
+from .incidents import intake_fault_observation
 
 
 app = FastAPI(title="AgentOps RAG API", version="0.1.0")
@@ -53,15 +78,38 @@ class ApprovalRequest(BaseModel):
     expires_at: datetime
 
 
+class ChaosPrepareRequest(BaseModel):
+    scenario_id: str = Field(min_length=3, max_length=80)
+    duration_seconds: int = Field(default=60, ge=10, le=300)
+    parameters: dict[str, int | float | str | bool] = Field(default_factory=dict)
+
+
 def serializable(row: dict[str, object]) -> dict[str, object]:
-    return {
-        key: value.isoformat()
-        if hasattr(value, "isoformat")
-        else str(value)
-        if isinstance(value, uuid.UUID)
-        else value
-        for key, value in row.items()
-    }
+    return jsonable_encoder(row)
+
+
+@app.middleware("http")
+async def request_telemetry(request, call_next):
+    started = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        # Never record request bodies, query strings, headers, or identifiers.
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", request.url.path)
+        try:
+            await asyncio.to_thread(
+                record_api_request,
+                request.method,
+                route_path,
+                status_code,
+                (time.perf_counter() - started) * 1000,
+            )
+        except Exception:
+            pass
 
 
 @app.on_event("startup")
@@ -77,6 +125,12 @@ def live() -> dict[str, str]:
 @app.get("/health/ready")
 def ready() -> dict[str, str]:
     list_documents()
+    test_mode = os.getenv("AGENTOPS_AUTOMATED_TEST") == "true"
+    if not test_mode and (
+        os.getenv("INFERENCE_MODE", "free") != "free"
+        or not os.getenv("OPENROUTER_API_KEY")
+    ):
+        raise HTTPException(status_code=503, detail="governed OpenRouter inference is not configured")
     return {"status": "ready"}
 
 
@@ -150,6 +204,14 @@ def incident_detail(incident_id: str) -> dict[str, object]:
     return serializable(row)
 
 
+@app.get("/api/v1/incidents/{incident_id}/observatory")
+def incident_observatory_detail(incident_id: str) -> dict[str, object]:
+    row = incident_observatory(incident_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="incident not found")
+    return serializable(sanitize(row))
+
+
 @app.post("/api/v1/incidents/{incident_id}/approvals", status_code=202)
 def approve_incident_action(incident_id: str, request: ApprovalRequest) -> dict[str, object]:
     expiry = request.expires_at
@@ -174,6 +236,48 @@ def chaos_experiments() -> list[dict[str, object]]:
     return [serializable(row) for row in ChaosManager().list_public()]
 
 
+@app.get("/api/v1/chaos/scenarios")
+def chaos_scenarios() -> list[dict[str, object]]:
+    return scenario_catalog()
+
+
+@app.post("/api/v1/chaos/prepare")
+def prepare_chaos(request: ChaosPrepareRequest) -> dict[str, object]:
+    try:
+        manifest = prepare_scenario(
+            request.scenario_id, request.duration_seconds, request.parameters
+        )
+        manager = ChaosManager()
+        signature = sign_manifest(manifest, manager.signing_key)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "manifest": manifest.model_dump(),
+        "manifest_hash": manifest.manifest_hash,
+        "signature": signature,
+        "approval_hash": manifest.manifest_hash,
+        "risk": "R2",
+        "requires_confirmation": True,
+        "expires_after_seconds": manifest.duration_seconds,
+    }
+
+
+@app.get("/api/v1/chaos/experiments/{experiment_id}")
+def chaos_experiment_detail(experiment_id: str) -> dict[str, object]:
+    row = ChaosManager().detail(experiment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="experiment not found")
+    return serializable(row)
+
+
+@app.delete("/api/v1/chaos/experiments/{experiment_id}")
+def cancel_chaos(experiment_id: str) -> dict[str, object]:
+    try:
+        return serializable(ChaosManager().cancel(experiment_id))
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.post("/api/v1/chaos/experiments", status_code=202)
 def start_chaos(request: ChaosStartRequest) -> dict[str, object]:
     try:
@@ -186,6 +290,99 @@ def start_chaos(request: ChaosStartRequest) -> dict[str, object]:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
 
+@app.get("/api/v1/dashboard/overview")
+def dashboard_overview() -> dict[str, object]:
+    return serializable({
+        **command_center_overview(),
+        "kubernetes": kubernetes_status(),
+        "inference_mode": os.getenv("INFERENCE_MODE", "free"),
+        "inference_model": os.getenv("OPENROUTER_MODEL", "openrouter/free"),
+        "external_inference_budget_usd": 0,
+    })
+
+
+@app.get("/api/v1/monitoring")
+def monitoring(minutes: int = 60) -> dict[str, object]:
+    bounded = min(max(minutes, 5), 1440)
+    cloudwatch = broker_json(
+        "/metrics/query",
+        method="POST",
+        payload={
+            "names": [
+                "ApiRequestErrorRate", "ApiLatencyMs", "IngestionOldestJobAgeSeconds",
+                "IngestionFailureRate", "ModelRequestErrorRate",
+            ],
+            "minutes": bounded,
+            "period_seconds": 60 if bounded <= 180 else 300,
+        },
+    )
+    return serializable({
+        "source": "recorded-postgresql-and-cloudwatch",
+        "requests": request_metrics(bounded),
+        "cloudwatch": cloudwatch,
+        "kubernetes": kubernetes_status(),
+    })
+
+
+@app.get("/api/v1/memory")
+def verified_memory() -> list[dict[str, object]]:
+    return [serializable(row) for row in list_verified_memory()]
+
+
+@app.get("/api/v1/benchmarks")
+def benchmarks() -> dict[str, object]:
+    recorded = benchmark_dashboard()
+    candidates = [
+        Path("/app/config/benchmark-scenarios.json"),
+        Path(__file__).resolve().parents[3] / "config" / "benchmark-scenarios.json",
+    ]
+    suite: dict[str, Any] = {}
+    for path in candidates:
+        if path.is_file():
+            suite = json.loads(path.read_text(encoding="utf-8"))
+            break
+    return serializable({
+        **recorded,
+        "suite": suite,
+        "evaluation_modes": {
+            "recorded_runs": "Persisted benchmark results from PostgreSQL.",
+            "suite": "Frozen deterministic replay configuration; not a live or real-LLM result.",
+        },
+    })
+
+
+@app.get("/api/v1/infrastructure")
+def infrastructure() -> dict[str, object]:
+    return serializable(infrastructure_status())
+
+
+@app.get("/api/v1/workflow/definition")
+def workflow_definition() -> dict[str, object]:
+    return {
+        "name": "controlled-multi-agent-v1",
+        "nodes": [
+            {"id": "triage", "actor": "deterministic-orchestrator"},
+            {"id": "investigation_agent", "actor": "investigation-agent"},
+            {"id": "remediation_agent", "actor": "remediation-agent"},
+            {"id": "authorization", "actor": "policy-engine"},
+            {"id": "approval", "actor": "human-operator"},
+            {"id": "execution", "actor": "bounded-executor"},
+            {"id": "verification", "actor": "verification-worker"},
+        ],
+        "edges": [
+            ["triage", "investigation_agent"],
+            ["investigation_agent", "remediation_agent"],
+            ["remediation_agent", "authorization"],
+            ["authorization", "approval"],
+            ["authorization", "execution"],
+            ["approval", "execution"],
+            ["execution", "verification"],
+        ],
+        "limits": {"reasoning_rounds": 3, "tool_calls": 8, "llm_calls": 2},
+        "observability": {"langfuse": telemetry.enabled, "source": "recorded workflow events"},
+    }
+
+
 def sse(event: str, data: object) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
@@ -194,6 +391,7 @@ def sse(event: str, data: object) -> str:
 async def query(request: QueryRequest) -> StreamingResponse:
     async def events():
         global _memory_fault_buffer
+        query_started = time.perf_counter()
         active_fault = ChaosManager().active("rag-api")
         if active_fault and active_fault["manifest"]["fault"] == "memory_pressure":
             size = min(int(active_fault["manifest"]["parameters"].get("megabytes", 1)), 64)
@@ -205,10 +403,24 @@ async def query(request: QueryRequest) -> StreamingResponse:
             manifest = active_fault["manifest"]
             if manifest["fault"] == "latency":
                 await asyncio.sleep(min(int(manifest["parameters"].get("milliseconds", 0)), 5000) / 1000)
+                await asyncio.to_thread(
+                    intake_fault_observation,
+                    str(active_fault["id"]), manifest,
+                    observation="bounded query latency observed",
+                )
             if manifest["fault"] in {"model_failure", "error_rate"}:
                 selector = int(hashlib.sha256(f"{manifest['seed']}:{request.question}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
                 rate = 1.0 if manifest["fault"] == "model_failure" else float(manifest["parameters"].get("rate", 0))
                 if selector < rate:
+                    await asyncio.to_thread(
+                        intake_fault_observation,
+                        str(active_fault["id"]), manifest,
+                        observation=f"bounded {manifest['fault'].replace('_', ' ')} observed",
+                    )
+                    await asyncio.to_thread(
+                        broker_json, "/metrics", method="POST",
+                        payload={"name": "ApiRequestErrorRate", "value": 100},
+                    )
                     yield sse("error", {"code": "INJECTED_FAILURE", "detail": "bounded experiment fault"})
                     return
         with telemetry.observation(
@@ -226,42 +438,87 @@ async def query(request: QueryRequest) -> StreamingResponse:
             {
                 "count": len(chunks),
                 "sources": [
-                    {"chunk_id": str(item["id"]), "filename": item["filename"]}
+                    {
+                        "chunk_id": str(item["id"]),
+                        "filename": item["filename"],
+                        "position": item["position"],
+                        "score": float(item["score"]),
+                        "excerpt": item["content"][:280],
+                    }
                     for item in chunks
                 ],
             },
         )
+        gateway_result = None
         try:
             with telemetry.observation(
                 "rag-grounded-answer",
                 "chain",
-                input={"retrieved_count": len(chunks), "provider": "mock"},
+                input={"retrieved_count": len(chunks), "provider": "openrouter", "model": "openrouter/free"},
             ) as observation:
                 if active_fault and active_fault["manifest"]["fault"] == "rag_quality":
+                    await asyncio.to_thread(
+                        intake_fault_observation,
+                        str(active_fault["id"]), active_fault["manifest"],
+                        observation="grounding quality guard abstention observed",
+                    )
                     raise GroundingError("bounded RAG quality experiment")
-                grounded = mock_generate(request.question, chunks)
+                prompt = grounded_prompt(request.question, chunks)
+                structured_stream = StructuredAnswerDelta()
+                token_queue: asyncio.Queue[str] = asyncio.Queue()
+                loop = asyncio.get_running_loop()
+
+                def on_token(token: str) -> None:
+                    answer_delta = structured_stream.feed(token)
+                    if answer_delta:
+                        loop.call_soon_threadsafe(token_queue.put_nowait, answer_delta)
+
+                inference = asyncio.create_task(
+                    asyncio.to_thread(
+                        runtime_gateway().stream,
+                        prompt=prompt,
+                        on_token=on_token,
+                        mode="free",
+                        response_format=grounded_response_format(chunks),
+                    )
+                )
+                while not inference.done() or not token_queue.empty():
+                    try:
+                        token = await asyncio.wait_for(token_queue.get(), timeout=0.1)
+                    except TimeoutError:
+                        continue
+                    yield sse("token", {"text": token})
+                gateway_result = await inference
+                grounded = parse_structured_grounded_answer(gateway_result.text, chunks)
                 if observation is not None:
-                    observation.update(output={"citation_count": len(grounded.citation_ids)})
-        except GroundingError as error:
+                    observation.update(
+                        output={"citation_count": len(grounded.citation_ids)},
+                        metadata={
+                            "provider": gateway_result.provider,
+                            "model": gateway_result.actual_model,
+                            "external_cost_usd": str(gateway_result.reported_cost_usd),
+                        },
+                    )
+        except (GroundingError, GatewayError) as error:
             query_id = record_query(
                 question=request.question,
                 answer="",
                 citations=[],
                 outcome="abstained",
+                generation_provider=gateway_result.provider if gateway_result else "openrouter",
+                external_cost_usd=gateway_result.reported_cost_usd if gateway_result else 0,
             )
+            if gateway_result is not None:
+                record_model_call(gateway_result, related_id=query_id)
             yield sse(
                 "error",
                 {
-                    "code": "INSUFFICIENT_EVIDENCE",
+                    "code": getattr(error, "code", "INSUFFICIENT_EVIDENCE"),
                     "detail": str(error),
                     "query_id": query_id,
                 },
             )
             return
-        words = grounded.answer.split()
-        for index in range(0, len(words), 6):
-            yield sse("token", {"text": " ".join(words[index : index + 6]) + " "})
-            await asyncio.sleep(0.01)
         citations = [
             {
                 "chunk_id": str(item["id"]),
@@ -277,11 +534,21 @@ async def query(request: QueryRequest) -> StreamingResponse:
             answer=grounded.answer,
             citations=list(grounded.citation_ids),
             outcome="grounded",
-        )
-        gateway_result = ModelGateway().generate(
-            prompt=f"Grounded query metadata: {request.question}", mode="mock"
+            generation_provider=gateway_result.provider,
+            external_cost_usd=gateway_result.reported_cost_usd,
         )
         record_model_call(gateway_result, related_id=query_id)
+        latency_ms = round((time.perf_counter() - query_started) * 1000, 2)
+        await asyncio.gather(
+            asyncio.to_thread(
+                broker_json, "/metrics", method="POST",
+                payload={"name": "ApiLatencyMs", "value": latency_ms},
+            ),
+            asyncio.to_thread(
+                broker_json, "/metrics", method="POST",
+                payload={"name": "ApiRequestErrorRate", "value": 0},
+            ),
+        )
         yield sse("citations", citations)
         yield sse(
             "done",
@@ -290,7 +557,14 @@ async def query(request: QueryRequest) -> StreamingResponse:
                 "outcome": "grounded",
                 "provider": gateway_result.provider,
                 "model": gateway_result.actual_model,
-                "external_cost_usd": 0,
+                "external_cost_usd": float(gateway_result.reported_cost_usd),
+                "inference_mode": gateway_result.requested_mode,
+                "prompt_tokens": gateway_result.prompt_tokens,
+                "completion_tokens": gateway_result.completion_tokens,
+                "latency_ms": gateway_result.latency_ms,
+                "request_latency_ms": latency_ms,
+                "time_to_first_token_ms": gateway_result.time_to_first_token_ms,
+                "retry_count": gateway_result.retry_count,
             },
         )
 

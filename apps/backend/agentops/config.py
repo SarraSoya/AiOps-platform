@@ -4,6 +4,16 @@ import os
 from dataclasses import dataclass
 
 
+def optional_float(name: str) -> float | None:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = os.getenv(
@@ -23,6 +33,9 @@ class Settings:
     )
     embedding_dimensions: int = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
     incident_queue_url: str = os.getenv("INCIDENT_QUEUE_URL", "")
+    persistent_monthly_usd: float | None = optional_float("PERSISTENT_MONTHLY_USD")
+    bounded_session_usd: float | None = optional_float("BOUNDED_SESSION_USD")
+    planned_maximum_usd: float | None = optional_float("PLANNED_MAXIMUM_USD")
     cloudwatch_namespace: str = "AgentOps/Application"
 
 

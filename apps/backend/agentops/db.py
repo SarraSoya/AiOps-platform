@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 import uuid
 from pathlib import Path
@@ -108,8 +109,17 @@ def list_documents() -> list[dict[str, Any]]:
     with connect() as connection:
         return list(
             connection.execute(
-                "SELECT id, filename, sha256, size_bytes, status, created_at, updated_at "
-                "FROM documents ORDER BY created_at DESC"
+                """
+                SELECT documents.id, documents.filename, documents.sha256,
+                       documents.size_bytes, documents.status, documents.created_at,
+                       documents.updated_at, ingestion_jobs.status AS ingestion_status,
+                       ingestion_jobs.attempt_count, ingestion_jobs.max_attempts,
+                       ingestion_jobs.last_error,
+                       (SELECT count(*) FROM chunks WHERE chunks.document_id=documents.id) AS chunk_count
+                FROM documents
+                LEFT JOIN ingestion_jobs ON ingestion_jobs.document_id=documents.id
+                ORDER BY documents.created_at DESC
+                """
             ).fetchall()
         )
 
@@ -117,8 +127,17 @@ def list_documents() -> list[dict[str, Any]]:
 def get_document(document_id: str) -> dict[str, Any] | None:
     with connect() as connection:
         return connection.execute(
-            "SELECT id, filename, sha256, size_bytes, status, created_at, updated_at "
-            "FROM documents WHERE id = %s",
+            """
+            SELECT documents.id, documents.filename, documents.sha256,
+                   documents.size_bytes, documents.status, documents.created_at,
+                   documents.updated_at, ingestion_jobs.status AS ingestion_status,
+                   ingestion_jobs.attempt_count, ingestion_jobs.max_attempts,
+                   ingestion_jobs.last_error,
+                   (SELECT count(*) FROM chunks WHERE chunks.document_id=documents.id) AS chunk_count
+            FROM documents
+            LEFT JOIN ingestion_jobs ON ingestion_jobs.document_id=documents.id
+            WHERE documents.id = %s
+            """,
             (document_id,),
         ).fetchone()
 
@@ -280,7 +299,13 @@ def retrieve(question: str, limit: int = 5) -> list[dict[str, Any]]:
 
 
 def record_query(
-    *, question: str, answer: str, citations: list[str], outcome: str
+    *,
+    question: str,
+    answer: str,
+    citations: list[str],
+    outcome: str,
+    generation_provider: str,
+    external_cost_usd: object,
 ) -> str:
     query_id = uuid.uuid4()
     with connect() as connection:
@@ -288,9 +313,17 @@ def record_query(
             """
             INSERT INTO rag_queries (id, question, answer, citation_ids, outcome,
                                      generation_provider, external_cost_usd)
-            VALUES (%s, %s, %s, %s::jsonb, %s, 'mock', 0)
+            VALUES (%s, %s, %s, %s::jsonb, %s, %s, %s)
             """,
-            (query_id, question, answer, __import__("json").dumps(citations), outcome),
+            (
+                query_id,
+                question,
+                answer,
+                __import__("json").dumps(citations),
+                outcome,
+                generation_provider,
+                external_cost_usd,
+            ),
         )
     return str(query_id)
 
@@ -302,8 +335,9 @@ def record_model_call(result: GatewayResult, related_id: str | None = None) -> N
             INSERT INTO model_calls
                 (id, related_id, requested_mode, requested_model, actual_model,
                  provider, candidate_pool_hash, policy_revision, prompt_tokens,
-                 completion_tokens, reported_cost_usd, latency_ms, retry_count, outcome)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, 'zero-cost-v1', %s, %s, %s, %s, %s, %s)
+                 completion_tokens, reported_cost_usd, latency_ms, retry_count, outcome,
+                 generation_id, time_to_first_token_ms)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'zero-cost-v2', %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 result.request_id,
@@ -319,8 +353,194 @@ def record_model_call(result: GatewayResult, related_id: str | None = None) -> N
                 result.latency_ms,
                 result.retry_count,
                 result.outcome,
+                result.generation_id,
+                result.time_to_first_token_ms,
             ),
         )
+
+
+def record_api_request(method: str, route: str, status_code: int, latency_ms: float) -> None:
+    """Persist bounded operational telemetry without request bodies or secrets."""
+    with connect() as connection:
+        connection.execute(
+            "INSERT INTO api_request_metrics (method, route, status_code, latency_ms) "
+            "VALUES (%s, %s, %s, %s)",
+            (method[:12], route[:160], status_code, max(latency_ms, 0)),
+        )
+        # Seven days is enough for this learner-lab command center and keeps the
+        # single-node PostgreSQL profile bounded.
+        connection.execute(
+            "DELETE FROM api_request_metrics WHERE created_at < now() - interval '7 days'"
+        )
+
+
+def command_center_overview() -> dict[str, Any]:
+    with connect() as connection:
+        counts = connection.execute(
+            """
+            SELECT
+              (SELECT count(*) FROM incidents WHERE state NOT IN ('RESOLVED','INCONCLUSIVE','ROLLED_BACK')) AS open_incidents,
+              (SELECT count(*) FROM incidents WHERE severity='critical' AND state NOT IN ('RESOLVED','INCONCLUSIVE','ROLLED_BACK')) AS critical_incidents,
+              (SELECT count(*) FROM documents) AS documents,
+              (SELECT count(*) FROM documents WHERE status='ready') AS ready_documents,
+              (SELECT count(*) FROM chaos_experiments WHERE state IN ('SCHEDULED','INJECTING','ACTIVE','RECOVERING','VERIFYING') AND expires_at > now()) AS active_experiments,
+              (SELECT count(*) FROM orchestration_jobs WHERE status IN ('pending','processing','awaiting_approval','retry')) AS active_agents,
+              (SELECT COALESCE(sum(reported_cost_usd), 0) FROM model_calls) AS external_cost_usd,
+              (SELECT count(*) FROM verified_incident_memory) AS verified_memories
+            """
+        ).fetchone()
+        recent = connection.execute(
+            """
+            SELECT count(*) AS requests,
+                   COALESCE(avg(latency_ms), 0) AS avg_latency_ms,
+                   COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0) AS p95_latency_ms,
+                   COALESCE(100.0 * count(*) FILTER (WHERE status_code >= 500) / NULLIF(count(*), 0), 0) AS error_rate,
+                   COALESCE(count(*) / 15.0, 0) AS requests_per_minute
+            FROM api_request_metrics
+            WHERE created_at >= now() - interval '15 minutes'
+            """
+        ).fetchone()
+    return {**dict(counts or {}), **dict(recent or {})}
+
+
+def request_metrics(minutes: int = 60) -> dict[str, Any]:
+    bounded = min(max(minutes, 5), 1440)
+    with connect() as connection:
+        summary = connection.execute(
+            """
+            SELECT count(*) AS requests,
+                   COALESCE(percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms), 0) AS p50_ms,
+                   COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0) AS p95_ms,
+                   COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_ms), 0) AS p99_ms,
+                   COALESCE(100.0 * count(*) FILTER (WHERE status_code >= 500) / NULLIF(count(*), 0), 0) AS error_rate
+            FROM api_request_metrics
+            WHERE created_at >= now() - make_interval(mins => %s)
+            """,
+            (bounded,),
+        ).fetchone()
+        series = connection.execute(
+            """
+            SELECT date_trunc('minute', created_at) AS timestamp,
+                   count(*) AS requests,
+                   avg(latency_ms) AS avg_latency_ms,
+                   percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95_latency_ms,
+                   100.0 * count(*) FILTER (WHERE status_code >= 500) / NULLIF(count(*), 0) AS error_rate
+            FROM api_request_metrics
+            WHERE created_at >= now() - make_interval(mins => %s)
+            GROUP BY 1 ORDER BY 1
+            """,
+            (bounded,),
+        ).fetchall()
+    return {"range_minutes": bounded, "summary": dict(summary or {}), "series": list(series)}
+
+
+def incident_observatory(incident_id: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        incident = connection.execute("SELECT * FROM incidents WHERE id=%s", (incident_id,)).fetchone()
+        if not incident:
+            return None
+        incident["transitions"] = list(connection.execute(
+            "SELECT from_state, to_state, actor, trace_id, created_at FROM incident_transitions "
+            "WHERE incident_id=%s ORDER BY created_at", (incident_id,)
+        ).fetchall())
+        incident["evidence"] = list(connection.execute(
+            "SELECT id, source, template_version, collected_at, redacted, truncated, payload, result_hash "
+            "FROM incident_evidence WHERE incident_id=%s ORDER BY collected_at", (incident_id,)
+        ).fetchall())
+        incident["proposals"] = list(connection.execute(
+            "SELECT id, action_hash, action_type, target, parameters, risk, status, created_at, updated_at "
+            "FROM action_proposals WHERE incident_id=%s ORDER BY created_at", (incident_id,)
+        ).fetchall())
+        incident["executions"] = list(connection.execute(
+            "SELECT action_hash, outcome, result, rollback_result, execution_mode, started_at, completed_at "
+            "FROM action_executions WHERE incident_id=%s ORDER BY started_at", (incident_id,)
+        ).fetchall())
+        incident["audit"] = list(connection.execute(
+            "SELECT event_type, actor, action_hash, details, created_at FROM workflow_audit "
+            "WHERE incident_id=%s ORDER BY created_at", (incident_id,)
+        ).fetchall())
+        incident["memory"] = connection.execute(
+            "SELECT incident_id, component, environment, failure_class, configuration_version, summary, "
+            "root_cause, evidence_refs, action_outcomes, verification_evidence, recovery_duration_ms, "
+            "quality_score, quality_breakdown, human_reviewed, published_at "
+            "FROM verified_incident_memory WHERE incident_id=%s", (incident_id,)
+        ).fetchone()
+        incident["memory_retrievals"] = list(connection.execute(
+            """
+            SELECT retrieval.memory_incident_id, retrieval.rank, retrieval.similarity,
+                   retrieval.used_in_prompt, retrieval.retrieved_at,
+                   memory.summary, memory.root_cause, memory.quality_score,
+                   proposal.action_type, proposal.target, proposal.risk,
+                   execution.outcome AS execution_outcome,
+                   execution.execution_mode
+            FROM incident_memory_retrievals retrieval
+            JOIN verified_incident_memory memory
+              ON memory.incident_id=retrieval.memory_incident_id
+            LEFT JOIN LATERAL (
+                SELECT action_hash, outcome, execution_mode
+                FROM action_executions
+                WHERE incident_id=memory.incident_id AND outcome='completed'
+                ORDER BY completed_at DESC LIMIT 1
+            ) execution ON true
+            LEFT JOIN action_proposals proposal
+              ON proposal.incident_id=memory.incident_id
+             AND proposal.action_hash=execution.action_hash
+            WHERE retrieval.investigating_incident_id=%s
+            ORDER BY retrieval.retrieved_at DESC, retrieval.rank
+            """,
+            (incident_id,),
+        ).fetchall())
+        incident["model_calls"] = list(connection.execute(
+            "SELECT requested_mode, actual_model, provider, prompt_tokens, completion_tokens, "
+            "latency_ms, retry_count, outcome, created_at FROM model_calls WHERE related_id=%s ORDER BY created_at",
+            (incident_id,),
+        ).fetchall())
+    return incident
+
+
+def list_verified_memory(limit: int = 100) -> list[dict[str, Any]]:
+    with connect() as connection:
+        return list(connection.execute(
+            """
+            SELECT memory.incident_id, memory.component, memory.environment,
+                   memory.failure_class, memory.configuration_version, memory.summary,
+                   memory.root_cause, memory.evidence_refs, memory.action_outcomes,
+                   memory.verification_evidence, memory.recovery_duration_ms,
+                   memory.quality_score, memory.quality_breakdown,
+                   memory.human_reviewed, memory.published_at, incidents.title,
+                   incidents.severity, proposal.action_hash, proposal.action_type,
+                   proposal.target, proposal.parameters, proposal.risk AS risk_level,
+                   proposal.status AS proposal_status,
+                   execution.outcome AS execution_outcome,
+                   execution.result AS execution_result,
+                   execution.execution_mode,
+                   execution.started_at AS execution_started_at,
+                   execution.completed_at AS execution_completed_at
+            FROM verified_incident_memory memory
+            JOIN incidents ON incidents.id=memory.incident_id
+            LEFT JOIN LATERAL (
+                SELECT action_hash, outcome, result, execution_mode,
+                       started_at, completed_at
+                FROM action_executions
+                WHERE incident_id=memory.incident_id AND outcome='completed'
+                ORDER BY completed_at DESC LIMIT 1
+            ) execution ON true
+            LEFT JOIN action_proposals proposal
+              ON proposal.incident_id=memory.incident_id
+             AND proposal.action_hash=execution.action_hash
+            ORDER BY memory.published_at DESC LIMIT %s
+            """, (min(max(limit, 1), 100),)
+        ).fetchall())
+
+
+def benchmark_dashboard() -> dict[str, Any]:
+    with connect() as connection:
+        rows = list(connection.execute(
+            "SELECT suite_version, scenario_id, configuration, seed, status, metrics, integrity, "
+            "requested_mode, actual_model, provider, external_cost_usd, git_commit, created_at "
+            "FROM benchmark_runs ORDER BY created_at DESC LIMIT 1000"
+        ).fetchall())
+    return {"kind": "recorded-runs", "runs": rows}
 
 
 def list_incidents(limit: int = 100) -> list[dict[str, Any]]:

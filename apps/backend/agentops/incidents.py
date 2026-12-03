@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from .db import connect
@@ -63,3 +64,49 @@ def intake_event(event: dict[str, Any]) -> tuple[str, bool]:
                 (incident["id"],),
             )
         return str(incident["id"]), inserted is not None
+
+
+def intake_fault_observation(
+    experiment_id: str,
+    manifest: dict[str, Any],
+    *,
+    observation: str,
+    unhealthy: bool = False,
+) -> str:
+    """Create evidence only after an injected fault is actually observed."""
+    event = {
+        "id": f"chaos-observed-{experiment_id}",
+        "time": datetime.now(timezone.utc).isoformat(),
+        "detail": {
+            "alarmName": f"agentops-observed-{manifest['fault'].replace('_', '-')}",
+            "component": manifest["target"],
+            "state": {"value": "ALARM"},
+        },
+    }
+    incident_id, created = intake_event(event)
+    if created:
+        payload = {
+            "direct": True,
+            "supports": True,
+            "unhealthy": unhealthy,
+            "cause": observation,
+            "experiment_id": experiment_id,
+            "signal": manifest["fault"],
+            "target": manifest["target"],
+        }
+        encoded = json.dumps(payload, sort_keys=True)
+        with connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO incident_evidence
+                    (incident_id, source, template_version, payload, result_hash)
+                VALUES (%s, 'chaos-observer', 'observed-fault-v1', %s::jsonb,
+                        encode(digest(convert_to(%s, 'UTF8'), 'sha256'), 'hex'))
+                """,
+                (incident_id, encoded, encoded),
+            )
+            connection.execute(
+                "UPDATE chaos_experiments SET incident_id=%s, updated_at=now() WHERE id=%s",
+                (incident_id, experiment_id),
+            )
+    return incident_id

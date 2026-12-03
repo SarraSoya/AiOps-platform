@@ -54,6 +54,11 @@ def load_state(job: dict[str, Any]) -> dict[str, Any]:
             "SELECT id, source, payload FROM incident_evidence WHERE incident_id=%s ORDER BY collected_at LIMIT 8",
             (job["incident_id"],),
         ).fetchall()
+        chaos_active = connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM chaos_experiments WHERE incident_id=%s "
+            "AND state='ACTIVE' AND expires_at > now()) AS active",
+            (job["incident_id"],),
+        ).fetchone()["active"]
     if incident is None:
         raise RuntimeError("orchestration job references a missing incident")
     evidence = []
@@ -68,6 +73,7 @@ def load_state(job: dict[str, Any]) -> dict[str, Any]:
                 "direct": bool(payload.get("direct", False)),
                 "supports": bool(payload.get("supports", False)),
                 "unhealthy": bool(payload.get("unhealthy", False)),
+                "chaos_active": bool(chaos_active),
                 "cause": payload.get("cause", "unverified alarm"),
             }
         )
@@ -113,6 +119,19 @@ def fail(job: dict[str, Any], error: Exception) -> None:
             "lease_expires_at=NULL, next_attempt_at=now()+interval '10 seconds', updated_at=now() WHERE id=%s",
             ("failed" if terminal else "retry", str(error)[:1000], job["id"]),
         )
+        if terminal:
+            connection.execute(
+                "INSERT INTO incident_transitions "
+                "(incident_id, from_state, to_state, actor) "
+                "SELECT id, state, 'ESCALATED', 'inference-failure-policy' "
+                "FROM incidents WHERE id=%s "
+                "ON CONFLICT (incident_id, to_state, actor) DO NOTHING",
+                (job["incident_id"],),
+            )
+            connection.execute(
+                "UPDATE incidents SET state='ESCALATED', updated_at=now() WHERE id=%s",
+                (job["incident_id"],),
+            )
 
 
 def process_one() -> bool:

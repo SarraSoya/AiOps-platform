@@ -99,6 +99,7 @@ def run_scenario(scenario: Scenario, configuration: Configuration, seed: int) ->
         }
         graph = build_workflow(
             mode=mode,
+            inference_mode="mock",
             executor=lambda candidate: executed.append(candidate.action_type) or {"status": "completed"},
         )
         result = graph.invoke(

@@ -26,12 +26,13 @@ This directory contains the architectural foundation for AgentOps.
 | [ADR-020](adrs/ADR-020-manifest-driven-benchmarking.md) | Manifest-driven benchmark architecture | Accepted; amended by ADR-027/028 |
 | [ADR-021](adrs/ADR-021-evaluation-gates.md) | Evaluation conditions and release gates | Accepted; amended by ADR-027 |
 | [ADR-022](adrs/ADR-022-benchmark-cost-validity.md) | Benchmark cost and validity controls | Accepted; amended by ADR-028 |
-| [ADR-023](adrs/ADR-023-openrouter-model-routing.md) | Governed OpenRouter model routing | Accepted; amended by ADR-025/027/028 |
+| [ADR-023](adrs/ADR-023-openrouter-model-routing.md) | Governed OpenRouter model routing | Accepted; runtime default revised 2026-12-01 |
 | [ADR-024](adrs/ADR-024-mvp-scope-freeze.md) | MVP scope freeze and change control | Accepted; revised by ADR-027/028 |
-| [ADR-025](adrs/ADR-025-zero-external-inference-budget.md) | Zero external inference budget | Accepted; preserved by ADR-028 |
-| [ADR-026](adrs/ADR-026-aws-first-incremental-delivery.md) | AWS-first incremental delivery | Accepted |
-| [ADR-027](adrs/ADR-027-langgraph-controlled-multi-agent.md) | Controlled LangGraph multi-agent orchestration | Accepted; supersedes ADR-012 mechanism |
+| [ADR-025](adrs/ADR-025-zero-external-inference-budget.md) | Zero external inference budget | Accepted; runtime enforcement revised 2026-12-01 |
+| [ADR-026](adrs/ADR-026-aws-first-incremental-delivery.md) | AWS-first incremental delivery | Accepted; runtime inference revised 2026-12-01 |
+| [ADR-027](adrs/ADR-027-langgraph-controlled-multi-agent.md) | Controlled LangGraph multi-agent orchestration | Accepted; real tool calls added 2026-12-01 |
 | [ADR-028](adrs/ADR-028-langfuse-decision-provenance.md) | Langfuse decision provenance | Accepted |
+| [ADR-029](adrs/ADR-029-command-center-read-models.md) | Command-center read models and operator chaos flow | Accepted |
 
 The frozen MVP is defined in [MVP scope](mvp-scope.md). Delivery order and
 phase exit gates are defined in the [implementation plan](implementation-plan.md).

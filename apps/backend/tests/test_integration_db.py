@@ -11,11 +11,13 @@ from agentops.db import (
     connect,
     create_document,
     migrate,
+    list_verified_memory,
     record_model_call,
     record_query,
 )
 from agentops.model_gateway import ModelGateway
 from agentops.incidents import intake_event
+from agentops.incidents import intake_fault_observation
 from agentops.workflow import postgres_workflow
 from agentops.workflow_repository import PostgresWorkflowRepository
 from agentops.chaos import ChaosManager, ChaosManifest, sign_manifest
@@ -51,6 +53,8 @@ class DatabaseIntegrationTests(unittest.TestCase):
             answer="A grounded answer.",
             citations=["chunk-1"],
             outcome="grounded",
+            generation_provider="mock",
+            external_cost_usd=0,
         )
         with connect() as connection:
             row = connection.execute(
@@ -139,15 +143,65 @@ class DatabaseIntegrationTests(unittest.TestCase):
         with postgres_workflow(
             executor=lambda action: calls.append(action.action_hash) or {"status": "completed", "action_hash": action.action_hash},
             repository=PostgresWorkflowRepository(),
+            inference_mode="mock",
         ) as graph:
             result = graph.invoke(initial, config)
         self.assertEqual(result["workflow_state"], "RESOLVED")
         self.assertEqual(len(calls), 1)
         with connect() as connection:
             memory = connection.execute(
-                "SELECT incident_id FROM verified_incident_memory WHERE incident_id=%s", (incident_id,)
+                "SELECT incident_id, summary, quality_score, verification_evidence, retrieval_text "
+                "FROM verified_incident_memory WHERE incident_id=%s", (incident_id,)
             ).fetchone()
+            remediation = connection.execute(
+                "SELECT id FROM incident_transitions WHERE incident_id=%s "
+                "AND to_state='REMEDIATION_PROPOSED' AND actor='remediation-agent'",
+                (incident_id,),
+            ).fetchone()
+            model_calls = connection.execute(
+                "SELECT count(*) AS count FROM model_calls WHERE related_id=%s",
+                (str(incident_id),),
+            ).fetchone()["count"]
         self.assertIsNotNone(memory)
+        self.assertIn("Root cause: readiness failure", memory["summary"])
+        self.assertNotEqual(float(memory["quality_score"]), 1.0)
+        self.assertEqual(memory["verification_evidence"]["healthy_windows"], 3)
+        self.assertIsNotNone(remediation)
+        self.assertEqual(model_calls, 2)
+
+        joined = next(item for item in list_verified_memory() if item["incident_id"] == incident_id)
+        self.assertEqual(joined["action_type"], "recreate_pod")
+        self.assertEqual(joined["target"]["workload"], "rag-api")
+        self.assertEqual(joined["risk_level"], "R1")
+        self.assertEqual(joined["execution_outcome"], "completed")
+        self.assertEqual(joined["execution_mode"], "simulated")
+        self.assertTrue(joined["recovery_duration_ms"] >= 0)
+
+        investigation_id = uuid.uuid4()
+        with connect() as connection:
+            connection.execute(
+                "INSERT INTO incidents (id, fingerprint, state, severity, component, title, last_event_at) "
+                "VALUES (%s, %s, 'DETECTED', 'high', 'rag-api', 'memory-retrieval-test', now())",
+                (
+                    investigation_id,
+                    __import__("hashlib").sha256(str(investigation_id).encode()).hexdigest(),
+                ),
+            )
+        retrieved = PostgresWorkflowRepository().retrieve_memory(
+            str(investigation_id), "rag-api", memory["retrieval_text"]
+        )
+        self.assertTrue(any(item["incident_id"] == incident_id for item in retrieved))
+        selected = next(item for item in retrieved if item["incident_id"] == incident_id)
+        self.assertGreaterEqual(float(selected["similarity"]), -1.0)
+        self.assertLessEqual(float(selected["similarity"]), 1.0)
+        with connect() as connection:
+            provenance = connection.execute(
+                "SELECT rank, similarity, used_in_prompt FROM incident_memory_retrievals "
+                "WHERE investigating_incident_id=%s AND memory_incident_id=%s",
+                (investigation_id, incident_id),
+            ).fetchone()
+        self.assertIsNotNone(provenance)
+        self.assertTrue(provenance["used_in_prompt"])
 
     def test_postgres_r2_interrupt_resumes_after_graph_reconstruction(self) -> None:
         thread_id = str(uuid.uuid4())
@@ -161,10 +215,10 @@ class DatabaseIntegrationTests(unittest.TestCase):
             "executed_action_ids": [],
         }
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 24}
-        with postgres_workflow(executor=lambda _: {"status": "completed"}) as graph:
+        with postgres_workflow(executor=lambda _: {"status": "completed"}, inference_mode="mock") as graph:
             paused = graph.invoke(initial, config)
         payload = paused["__interrupt__"][0].value
-        with postgres_workflow(executor=lambda _: {"status": "completed"}) as rebuilt:
+        with postgres_workflow(executor=lambda _: {"status": "completed"}, inference_mode="mock") as rebuilt:
             result = rebuilt.invoke(
                 Command(resume={
                     "approved": True,
@@ -209,6 +263,31 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(row["state"], "COMPLETED")
             self.assertTrue(row["cleanup_verified"])
+
+    def test_operator_cancellation_ends_overlay_and_verifies_cleanup(self) -> None:
+        key = "integration-chaos-cancel-" + "x" * 32
+        manifest = ChaosManifest(
+            fault="error_rate", target="rag-api", duration_seconds=120,
+            seed=uuid.uuid4().int % 2_147_483_647, parameters={"rate": 0.25},
+            expected_signals=["error rate rises"], detection_deadline_seconds=60,
+            abort_conditions=["operator cancellation"], cleanup=["lease expires"],
+            verification=["error rate returns"],
+        )
+        with tempfile.TemporaryDirectory() as lease_dir:
+            manager = ChaosManager(key, lease_dir)
+            started = manager.start(manifest, sign_manifest(manifest, key), manifest.manifest_hash)
+            incident_id = intake_fault_observation(
+                str(started["id"]), manifest.model_dump(),
+                observation="integration observed bounded error",
+            )
+            listed = next(
+                item for item in manager.list_public() if item["id"] == started["id"]
+            )
+            self.assertEqual(str(listed["incident_id"]), incident_id)
+            cancelled = manager.cancel(str(started["id"]))
+            self.assertEqual(cancelled["state"], "CANCELLED")
+            self.assertTrue(cancelled["cleanup_verified"])
+            self.assertIsNone(manager.active("rag-api"))
 
 
 if __name__ == "__main__":

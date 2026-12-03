@@ -1,6 +1,6 @@
 # ADR-025: Zero external inference budget
 
-- Status: Accepted; observability amendment in ADR-028 preserves the zero budget
+- Status: Accepted; runtime enforcement revised 2026-12-01
 - Date: 2026-11-29
 - Amends: ADR-007, ADR-012, ADR-022, ADR-023, and ADR-024 MVP scope
 
@@ -14,28 +14,26 @@ inference charges. AWS credit cannot pay OpenRouter charges.
 
 Set the external inference budget to exactly $0 for the entire project.
 
-Use `openrouter/auto` only as `auto_free`: the gateway obtains the current model
-catalog, selects exact free-variant model IDs whose prompt, completion, and
-request prices are all zero, validates required capabilities, and supplies that
-snapshot as the Auto Router allowlist. It also sends provider maximum prices of
-zero. Both controls are mandatory and fail closed.
-
-If OpenRouter does not support the validated free-only candidate set at request
-time, use `openrouter/free` only after validating that the router's published
-price remains zero. If neither route is valid or available, do not call a model.
+Use `openrouter/free` as the deployed runtime router. Every request sets provider
+maximum prompt, completion, and request prices to zero, requires support for all
+requested parameters, checks that the selected model ID is an explicit
+`:free` variant, and accepts only a settled reported cost of exactly zero.
+`auto_free` remains available only for explicit evaluation with a fresh,
+validated zero-price allowlist. Runtime does not fall back between modes.
 
 Never retry, fail over, or silently reconfigure to a model or provider endpoint
 with a positive price. Free-quota exhaustion, HTTP 429, no eligible endpoint,
-and provider unavailability produce a typed `FREE_INFERENCE_UNAVAILABLE` error.
+and provider unavailability produce a typed `FREE_CAPACITY_UNAVAILABLE` or
+`RATE_LIMITED` error.
 Interactive requests return that controlled error with a retry-after value when
 available. Asynchronous investigation and evaluation jobs may be postponed with
 a bounded next-attempt time and attempt count; after the bound they escalate or
 finish inconclusive.
 
-Use deterministic mock inference for all automated tests, offline replay, and
-offline benchmarks. Use free real models only for explicitly enabled AI-quality
-evaluation. A fixed model used for quality attribution must also pass the same
-free-variant and zero-price validation on every run.
+Use deterministic mock inference only for automated tests, offline replay, and
+offline benchmarks. Deployed RAG, Investigation Agent, and Remediation Agent
+always use real free inference. A fixed model used for quality attribution must
+also pass the same free-variant and zero-price validation on every run.
 
 Record the requested route, candidate snapshot/hash, selected model/provider,
 tokens, latency, rate-limit outcome, and reported cost. Any positive returned

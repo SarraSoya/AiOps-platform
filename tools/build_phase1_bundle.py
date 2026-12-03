@@ -14,6 +14,7 @@ SOURCES = (
     ROOT / "apps" / "backend",
     ROOT / "apps" / "web",
     ROOT / "deploy" / "kubernetes" / "phase1.yaml",
+    ROOT / "deploy" / "kubernetes" / "inference-verification.yaml",
     ROOT / "deploy" / "aws" / "bootstrap-phase1.sh",
     ROOT / "deploy" / "aws" / "agentops-chaos-watchdog.sh",
     ROOT / "deploy" / "aws" / "backup-postgres.sh",

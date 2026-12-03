@@ -32,6 +32,7 @@ crash.*.log
 # Generated inventories and artifacts
 artifacts/
 results/
+.aws-inventory*.json
 
 # Local Kubernetes and cloud configuration
 kubeconfig*

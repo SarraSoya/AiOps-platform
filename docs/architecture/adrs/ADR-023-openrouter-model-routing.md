@@ -1,6 +1,6 @@
 # ADR-023: Governed OpenRouter model routing
 
-- Status: Accepted; amended by ADR-025, ADR-027, and ADR-028
+- Status: Accepted; amended by ADR-025, ADR-027, ADR-028, and the 2026-12-01 runtime revision
 - Date: 2026-11-29
 
 ## Context
@@ -36,14 +36,16 @@ explicit modes:
 | Mode | Routing | Intended use |
 | --- | --- | --- |
 | `mock` | Deterministic local response | Tests and offline replay |
-| `auto_free` | `openrouter/auto` over a validated free-only pool | Adaptive normal operation |
-| `free` | `openrouter/free` | Zero-cost fallback and demonstrations |
+| `auto_free` | `openrouter/auto` over a validated free-only pool | Explicit evaluation only |
+| `free` | `openrouter/free` | Default deployed runtime route |
 | `fixed_free` | Exact validated free model ID | Real-model quality evaluation |
 
-The default MVP remote mode is `auto_free`; `mock` remains the no-network default
-for automated tests and offline benchmarks. `free` is used when a validated
-Auto Router free pool cannot be established. No MVP configuration may permit a
-positive price.
+The deployed runtime default is `free` and the requested model is always
+`openrouter/free`. `mock` is selected explicitly only by automated tests and
+offline benchmarks. Runtime unavailability produces a controlled error or
+bounded asynchronous retry; it never changes route. `auto_free` and
+`fixed_free` remain explicit evaluation modes and are not runtime fallbacks. No
+configuration may permit a positive price.
 
 ### Free-only intelligent routing
 
@@ -59,16 +61,16 @@ requires a free-variant model plus zero prompt, completion, and request prices
 and the required capabilities, and stores a versioned hash. The same exact list
 is applied as the Auto Router allowlist. If the catalog cannot be validated, the
 allowlist becomes empty, no provider meets the ceiling, or the policy is stale,
-the gateway uses `openrouter/free` only when its own published price is still
-zero. Otherwise the request fails closed. It never retries against a paid model.
+the evaluation request fails closed. Runtime traffic does not enter this
+fallback chain: it requests `openrouter/free`, requires an actual model ID with
+an explicit `:free` variant, and never retries against a paid model.
 
 ### Zero-budget enforcement
 
 Every real-model request requires all of the following configuration:
 
-- an exact validated free-model allowlist for `auto_free` or the validated
-  `openrouter/free` router identity;
-- Auto Router `cost_tier`, initially `low`;
+- an exact validated free-model allowlist for evaluation modes or the
+  `openrouter/free` router identity for runtime;
 - provider hard ceilings of zero for prompt, completion, and per-request prices;
 - maximum input and output tokens plus a local expected-cost assertion of zero;
 - an atomic external-cost ledger that accepts only zero-cost reservations;
@@ -84,7 +86,8 @@ paid route.
 
 ### Gateway responsibilities
 
-The gateway remains the only component with the OpenRouter credential. It
+The gateway remains the only component with the OpenRouter credential, loaded
+from a Kubernetes Secret. It
 redacts secrets, validates request size and tool schemas, applies timeouts,
 rate limits, circuit breakers, retry bounds, egress restrictions, privacy
 policy, cost reservations, and response validation. Prompts and completions are
@@ -102,11 +105,21 @@ For every call, persist:
 - prompt, completion, cached, reasoning, and total tokens when returned;
 - reported usage cost, local estimated cost, and budget ledger entries.
 
-If returned cost is positive in `free` mode or the actual model is outside the
-effective allowlist, discard the answer, open a policy-violation incident, trip
-the routing circuit breaker, and block further remote requests. This detection
-is a last line of defense; pre-request allowlists and zero price ceilings provide
-the spending protection.
+If returned cost is positive or unknown, or the actual runtime model does not
+end in `:free`, discard the answer, trip the routing circuit breaker, and block
+further remote requests. The request also sets provider prompt, completion, and
+per-request maximum prices to zero and `require_parameters=true`. These
+pre-request controls provide the primary spending and capability protection.
+
+RAG requests a strict JSON-Schema object, incrementally extracts the answer from
+the provider's SSE chunks, validates declared and inline citations against the
+retrieved IDs, and records time to first token plus settled usage. Investigation
+and remediation use forced function tools with bounded JSON Schemas. Application
+code validates tool names, arguments, evidence references, namespace, and
+workload before deterministic authorization. A rate limit or provider failure
+is retried at most three times; an interactive request fails with a typed error,
+while an incident job is postponed only to its persisted attempt bound and then
+escalated.
 
 ### Reproducibility and policy separation
 

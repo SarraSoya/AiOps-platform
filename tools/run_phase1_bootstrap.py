@@ -17,6 +17,9 @@ def main() -> int:
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--bundle-sha256", required=True)
     parser.add_argument("--incident-queue-url", required=True)
+    parser.add_argument("--persistent-monthly-usd", required=True, type=float)
+    parser.add_argument("--bounded-session-usd", required=True, type=float)
+    parser.add_argument("--planned-maximum-usd", required=True, type=float)
     parser.add_argument("--env-file", default=".env.aws")
     parser.add_argument("--wait", action="store_true")
     args = parser.parse_args()
@@ -33,7 +36,10 @@ def main() -> int:
         f"AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1 S3_BUCKET={args.bucket} "
         f"BUNDLE_KEY={key} BUNDLE_SHA256={args.bundle_sha256} "
         f"DATA_VOLUME_ID={args.volume_id} MAX_RUNTIME_HOURS=8 "
-        f"INCIDENT_QUEUE_URL={args.incident_queue_url}",
+        f"INCIDENT_QUEUE_URL={args.incident_queue_url} "
+        f"PERSISTENT_MONTHLY_USD={args.persistent_monthly_usd} "
+        f"BOUNDED_SESSION_USD={args.bounded_session_usd} "
+        f"PLANNED_MAXIMUM_USD={args.planned_maximum_usd}",
         "exec /opt/agentops-bootstrap/bootstrap-phase1.sh",
     ]
     result = boto3.client("ssm").send_command(

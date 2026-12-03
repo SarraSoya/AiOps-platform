@@ -109,8 +109,17 @@ if [[ -z "$(k3s kubectl -n target-app get secret phase1-secrets -o jsonpath='{.d
   k3s kubectl -n target-app patch secret phase1-secrets --type merge \
     -p "{\"stringData\":{\"CHAOS_SIGNING_KEY\":\"${chaos_key}\"}}"
 fi
+openrouter_key="$(aws ssm get-parameter --name '/agentops/openrouter/api-key' --with-decryption --query Parameter.Value --output text)"
+test -n "$openrouter_key"
+k3s kubectl -n target-app create secret generic openrouter-inference \
+  --from-literal="OPENROUTER_API_KEY=${openrouter_key}" \
+  --dry-run=client -o yaml | k3s kubectl apply -f - >/dev/null
+unset openrouter_key
 sed -e "s|__AWS_REGION__|${AWS_REGION}|g" -e "s|__S3_BUCKET__|${S3_BUCKET}|g" \
   -e "s|__INCIDENT_QUEUE_URL__|${INCIDENT_QUEUE_URL}|g" \
+  -e "s|__PERSISTENT_MONTHLY_USD__|${PERSISTENT_MONTHLY_USD}|g" \
+  -e "s|__BOUNDED_SESSION_USD__|${BOUNDED_SESSION_USD}|g" \
+  -e "s|__PLANNED_MAXIMUM_USD__|${PLANNED_MAXIMUM_USD}|g" \
   -e "s|__BACKEND_IMAGE__|${backend_image}|g" -e "s|__WEB_IMAGE__|${web_image}|g" \
   deploy/kubernetes/phase1.yaml > /opt/agentops/phase1.rendered.yaml
 k3s kubectl apply -f /opt/agentops/phase1.rendered.yaml
@@ -136,6 +145,9 @@ spec:
           image: __BACKEND_IMAGE__
           imagePullPolicy: Never
           command: ["python", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
+          env:
+            - { name: AGENTOPS_AUTOMATED_TEST, value: "true" }
+            - { name: INFERENCE_MODE, value: "mock" }
           envFrom:
             - { configMapRef: { name: phase1-config } }
             - { secretRef: { name: phase1-secrets } }

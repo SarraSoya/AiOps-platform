@@ -14,6 +14,15 @@ data:
   MAX_INGESTION_ATTEMPTS: "3"
   LEASE_SECONDS: "60"
   INCIDENT_QUEUE_URL: "__INCIDENT_QUEUE_URL__"
+  PERSISTENT_MONTHLY_USD: "__PERSISTENT_MONTHLY_USD__"
+  BOUNDED_SESSION_USD: "__BOUNDED_SESSION_USD__"
+  PLANNED_MAXIMUM_USD: "__PLANNED_MAXIMUM_USD__"
+  INFERENCE_MODE: "free"
+  OPENROUTER_MODEL: "openrouter/free"
+  INFERENCE_EXTERNAL_BUDGET_USD: "0"
+  INFERENCE_MAX_ATTEMPTS: "3"
+  INFERENCE_TIMEOUT_SECONDS: "45"
+  INFERENCE_CIRCUIT_COOLDOWN_SECONDS: "60"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -79,6 +88,7 @@ spec:
   template:
     metadata: { labels: { app: rag-api, broker-client: "true" } }
     spec:
+      serviceAccountName: agentops-api
       initContainers:
         - name: initialize-chaos-leases
           image: __BACKEND_IMAGE__
@@ -90,7 +100,7 @@ spec:
         - name: api
           image: __BACKEND_IMAGE__
           imagePullPolicy: Never
-          envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }]
+          envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }, { secretRef: { name: openrouter-inference } }]
           volumeMounts: [{ name: chaos-leases, mountPath: /var/lib/agentops/chaos-leases }]
           ports: [{ containerPort: 8080 }]
           readinessProbe: { httpGet: { path: /health/ready, port: 8080 }, initialDelaySeconds: 5, periodSeconds: 3 }
@@ -106,7 +116,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: ingestion-worker, namespace: target-app }
 spec:
-  replicas: 0
+  replicas: 1
   selector: { matchLabels: { app: ingestion-worker } }
   template:
     metadata: { labels: { app: ingestion-worker, broker-client: "true" } }
@@ -138,6 +148,11 @@ spec:
 ---
 apiVersion: v1
 kind: ServiceAccount
+metadata: { name: agentops-api, namespace: target-app }
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: ServiceAccount
 metadata: { name: agentops-orchestrator, namespace: target-app }
 automountServiceAccountToken: true
 ---
@@ -154,12 +169,22 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "replicasets"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: { name: agentops-orchestrator, namespace: target-app }
 subjects:
   - { kind: ServiceAccount, name: agentops-orchestrator, namespace: target-app }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentops-orchestrator }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: agentops-api, namespace: target-app }
+subjects:
+  - { kind: ServiceAccount, name: agentops-api, namespace: target-app }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentops-orchestrator }
 ---
 apiVersion: apps/v1
@@ -180,7 +205,7 @@ spec:
           env:
             - { name: AGENTOPS_AUTOMATED_TEST, value: "false" }
             - { name: LANGGRAPH_STRICT_MSGPACK, value: "true" }
-          envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }]
+          envFrom: [{ configMapRef: { name: phase1-config } }, { secretRef: { name: phase1-secrets } }, { secretRef: { name: openrouter-inference } }]
           resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { cpu: 300m, memory: 384Mi } }
 ---
 apiVersion: apps/v1

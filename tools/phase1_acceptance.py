@@ -61,10 +61,20 @@ def main() -> int:
     status, body, response_headers = request(f"{base}/api/v1/query", method="POST", data=query, headers={"Content-Type": "application/json"})
     text = body.decode()
     assert status == 200 and "text/event-stream" in response_headers.get("Content-Type", "")
-    assert "event: citations" in text and "recovery.txt" in text
-    assert '"outcome": "grounded"' in text
-    assert '"provider": "mock"' in text and '"external_cost_usd": 0' in text
-    print(json.dumps({"status":"passed","document_id":first["id"],"idempotency_reused":True,"ingestion_status":document["status"],"streamed_citations":True,"generation_provider":"mock","external_cost_usd":0}, indent=2))
+    assert "event: token" in text and "event: citations" in text and "recovery.txt" in text
+    blocks = [block.splitlines() for block in text.strip().split("\n\n")]
+    done = next(
+        json.loads(next(line[6:] for line in block if line.startswith("data: ")))
+        for block in blocks
+        if "event: done" in block
+    )
+    assert done["outcome"] == "grounded"
+    assert done["inference_mode"] == "free"
+    assert done["provider"] != "mock" and done["model"].endswith(":free")
+    assert done["external_cost_usd"] == 0
+    assert done["prompt_tokens"] > 0 and done["completion_tokens"] > 0
+    assert done["time_to_first_token_ms"] is not None
+    print(json.dumps({"status":"passed","document_id":first["id"],"idempotency_reused":True,"ingestion_status":document["status"],"streamed_provider_tokens":True,"generation_provider":done["provider"],"actual_model":done["model"],"prompt_tokens":done["prompt_tokens"],"completion_tokens":done["completion_tokens"],"latency_ms":done["latency_ms"],"external_cost_usd":done["external_cost_usd"]}, indent=2))
     return 0
 
 

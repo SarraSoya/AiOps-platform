@@ -50,8 +50,8 @@
       "properties": {
         "external_budget_usd": { "const": 0 },
         "automated_test_mode": { "const": "mock" },
-        "remote_default_mode": { "const": "auto_free" },
-        "remote_fallback_mode": { "const": "free" },
+        "remote_default_mode": { "const": "free" },
+        "remote_fallback_mode": { "const": "controlled_error" },
         "allowed_modes": {
           "type": "array",
           "uniqueItems": true,

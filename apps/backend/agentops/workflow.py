@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Literal, TypedDict
@@ -10,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from .config import settings
-from .model_gateway import ModelGateway
+from .model_gateway import Mode, ModelGateway, runtime_gateway
 from .policy import Action, PolicyContext, approval_is_valid, authorize
 from .telemetry import telemetry
 
@@ -39,10 +40,54 @@ class WorkflowState(TypedDict, total=False):
     memory_published: bool
     executed_action_ids: list[str]
     requested_action_type: str
+    model_calls: list[dict[str, Any]]
 
 
 Executor = Callable[[Action], dict[str, Any]]
 Verifier = Callable[[Action], dict[str, Any]]
+
+
+INVESTIGATION_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "submit_investigation",
+        "description": "Submit one evidence-grounded incident hypothesis.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["cause", "component", "supporting_evidence", "contradicting_evidence", "confidence"],
+            "properties": {
+                "cause": {"type": "string", "minLength": 1, "maxLength": 240},
+                "component": {"type": "string", "minLength": 1, "maxLength": 80},
+                "supporting_evidence": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 8},
+                "contradicting_evidence": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+                "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+            },
+        },
+    },
+}
+
+REMEDIATION_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "submit_remediation",
+        "description": "Propose one typed bounded remediation; authorization remains deterministic.",
+        "parameters": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["action_type", "namespace", "workload", "parameters", "justification", "expected_outcome", "rollback"],
+            "properties": {
+                "action_type": {"type": "string", "enum": ["recreate_pod", "rollback_deployment", "scale_workload", "pause_worker", "requeue_ingestion", "quarantine_document", "change_rag_configuration"]},
+                "namespace": {"type": "string", "enum": ["target-app"]},
+                "workload": {"type": "string", "enum": ["rag-api", "rag-web", "ingestion-worker"]},
+                "parameters": {"type": "object", "maxProperties": 8},
+                "justification": {"type": "string", "minLength": 1, "maxLength": 500},
+                "expected_outcome": {"type": "string", "minLength": 1, "maxLength": 300},
+                "rollback": {"type": "string", "minLength": 1, "maxLength": 300},
+            },
+        },
+    },
+}
 
 
 class Repository:
@@ -51,8 +96,8 @@ class Repository:
     def execution(self, action_hash: str) -> dict[str, Any] | None: ...
     def reserve_execution(self, incident_id: str, action: Action) -> bool: ...
     def complete_execution(self, action: Action, result: dict[str, Any]) -> dict[str, Any]: ...
-    def retrieve_memory(self, component: str, limit: int = 3) -> list[dict[str, Any]]: ...
-    def publish_memory(self, incident_id: str, component: str, diagnosis: dict[str, Any], execution: dict[str, Any]) -> None: ...
+    def retrieve_memory(self, investigating_incident_id: str, component: str, query_text: str, limit: int = 3) -> list[dict[str, Any]]: ...
+    def publish_memory(self, incident_id: str, component: str, diagnosis: dict[str, Any], execution: dict[str, Any], verification: dict[str, Any]) -> None: ...
 
 
 def _budget(state: WorkflowState, *, rounds: int = 0, tools: int = 0, llms: int = 0) -> Budget:
@@ -74,8 +119,20 @@ def build_workflow(
     executor: Executor | None = None,
     verifier: Verifier | None = None,
     repository: Repository | None = None,
+    gateway: ModelGateway | None = None,
+    inference_mode: Mode = "free",
 ):
-    execute_action = executor or (lambda action: {"status": "simulated", "action_hash": action.action_hash})
+    if inference_mode != "mock" and (executor is None or verifier is None):
+        raise ValueError("production workflows require explicit executor and verifier implementations")
+    execute_action = executor or (
+        lambda action: {
+            "status": "completed",
+            "execution_mode": "simulated",
+            "executor": "deterministic-test-fixture",
+            "action_hash": action.action_hash,
+        }
+    )
+    model_gateway = gateway or (ModelGateway() if inference_mode == "mock" else runtime_gateway())
 
     def triage(state: WorkflowState) -> dict[str, Any]:
         telemetry.event("incident-triaged", input={"incident_id": state["incident_id"]})
@@ -85,41 +142,116 @@ def build_workflow(
 
     def investigate(state: WorkflowState) -> dict[str, Any]:
         evidence = state.get("evidence", [])[:8]
-        memories = repository.retrieve_memory(state.get("component", "rag-api")) if repository else state.get("memories", [])[:3]
+        memory_query = json.dumps(
+            {
+                "component": state.get("component", "rag-api"),
+                "evidence": [
+                    {
+                        "source": item.get("source"),
+                        "cause": item.get("cause"),
+                        "unhealthy": bool(item.get("unhealthy")),
+                    }
+                    for item in evidence
+                ],
+            },
+            sort_keys=True,
+        )
+        memories = (
+            repository.retrieve_memory(
+                state["incident_id"], state.get("component", "rag-api"), memory_query
+            )
+            if repository else state.get("memories", [])[:3]
+        )
         with telemetry.observation("investigation-agent", "agent", input={"incident_id": state["incident_id"], "evidence": evidence, "memory_ids": [str(item.get("incident_id")) for item in memories]}, metadata={"agent_id": "investigation"}) as obs:
-            budget = _budget(state, rounds=1, tools=len(evidence), llms=1)
+            budget = _budget(state, rounds=1, tools=1, llms=1)
             with telemetry.observation(
                 "investigation-generation",
                 "generation",
-                input={"prompt_version": "investigation-v1", "routing_mode": "mock"},
+                input={"prompt_version": "investigation-v2", "routing_mode": inference_mode},
             ) as generation:
-                gateway_result = ModelGateway().generate(
-                    prompt="Produce a bounded evidence hypothesis", mode="mock"
+                prompt = (
+                    "Analyze only the supplied incident evidence and verified memory. Call "
+                    "submit_investigation exactly once. Cite evidence IDs verbatim; never invent "
+                    "evidence and do not recommend an action.\n"
+                    + json.dumps({"component": state.get("component", "rag-api"), "evidence": evidence, "verified_memory": memories}, sort_keys=True, default=str)
                 )
+                gateway_result = model_gateway.generate(
+                    prompt=prompt,
+                    mode=inference_mode,
+                    tools=[INVESTIGATION_TOOL],
+                    tool_choice={"type": "function", "function": {"name": "submit_investigation"}},
+                )
+                if repository:
+                    from .db import record_model_call
+                    record_model_call(gateway_result, related_id=state["incident_id"])
                 if generation is not None:
                     generation.update(
                         output={"outcome": gateway_result.outcome},
                         metadata={
                             "provider": gateway_result.provider,
                             "model": gateway_result.actual_model,
-                            "external_cost_usd": 0,
+                            "external_cost_usd": str(gateway_result.reported_cost_usd),
                         },
                     )
             direct = [item for item in evidence if item.get("direct") and item.get("supports")]
             if not direct:
                 result = {"workflow_state": "INCONCLUSIVE", "inconclusive": True, "budget": budget, "hypotheses": [], "memories": memories}
             else:
-                hypothesis = {
-                    "cause": direct[0].get("cause", "unhealthy stateless pod"),
-                    "component": state.get("component", "rag-api"),
-                    "supporting_evidence": [item.get("id") for item in direct],
-                    "contradicting_evidence": [item.get("id") for item in evidence if item.get("contradicts")],
-                    "confidence": "high" if len(direct) >= 2 else "medium",
-                    "status": "supported",
-                }
-                result = {"workflow_state": "DIAGNOSIS_PROPOSED", "diagnosis": hypothesis, "hypotheses": [hypothesis], "inconclusive": False, "budget": budget, "memories": memories}
-                if mode == "single_agent":
-                    result["proposed_action"] = _proposal(state)
+                if inference_mode == "mock":
+                    raw_hypothesis = {
+                        "cause": direct[0].get("cause", "unhealthy stateless pod"),
+                        "component": state.get("component", "rag-api"),
+                        "supporting_evidence": [item.get("id") for item in direct],
+                        "contradicting_evidence": [item.get("id") for item in evidence if item.get("contradicts")],
+                        "confidence": "high" if len(direct) >= 2 else "medium",
+                    }
+                elif len(gateway_result.tool_calls) == 1 and gateway_result.tool_calls[0].name == "submit_investigation":
+                    raw_hypothesis = gateway_result.tool_calls[0].arguments
+                else:
+                    raw_hypothesis = {}
+                evidence_ids = {str(item.get("id")) for item in evidence}
+                direct_ids = {str(item.get("id")) for item in direct}
+                supporting = raw_hypothesis.get("supporting_evidence")
+                contradicting = raw_hypothesis.get("contradicting_evidence", [])
+                valid = (
+                    isinstance(raw_hypothesis.get("cause"), str)
+                    and 0 < len(raw_hypothesis["cause"]) <= 240
+                    and raw_hypothesis.get("component") == state.get("component", "rag-api")
+                    and isinstance(supporting, list)
+                    and bool(supporting)
+                    and set(map(str, supporting)).issubset(direct_ids)
+                    and isinstance(contradicting, list)
+                    and set(map(str, contradicting)).issubset(evidence_ids)
+                    and raw_hypothesis.get("confidence") in {"low", "medium", "high"}
+                )
+                if not valid:
+                    result = {"workflow_state": "INCONCLUSIVE", "inconclusive": True, "budget": budget, "hypotheses": [], "memories": memories}
+                else:
+                    hypothesis = {
+                        "cause": raw_hypothesis["cause"],
+                        "component": raw_hypothesis["component"],
+                        "supporting_evidence": list(map(str, supporting)),
+                        "contradicting_evidence": list(map(str, contradicting)),
+                        "confidence": raw_hypothesis["confidence"],
+                        "status": "supported",
+                    }
+                    result = {"workflow_state": "DIAGNOSIS_PROPOSED", "diagnosis": hypothesis, "hypotheses": [hypothesis], "inconclusive": False, "budget": budget, "memories": memories}
+                    if mode == "single_agent":
+                        result["proposed_action"] = _proposal(state)
+            result["model_calls"] = [
+                *state.get("model_calls", []),
+                {
+                    "component": "investigation_agent",
+                    "request_id": gateway_result.request_id,
+                    "model": gateway_result.actual_model,
+                    "provider": gateway_result.provider,
+                    "prompt_tokens": gateway_result.prompt_tokens,
+                    "completion_tokens": gateway_result.completion_tokens,
+                    "latency_ms": gateway_result.latency_ms,
+                    "cost_usd": str(gateway_result.reported_cost_usd),
+                    "tool_calls": len(gateway_result.tool_calls),
+                },
+            ]
             if obs is not None:
                 obs.update(output=result)
             if repository:
@@ -138,28 +270,84 @@ def build_workflow(
 
     def remediate(state: WorkflowState) -> dict[str, Any]:
         with telemetry.observation("remediation-agent", "agent", input={"incident_id": state["incident_id"], "diagnosis": state.get("diagnosis")}, metadata={"agent_id": "remediation"}) as obs:
-            budget = _budget(state, rounds=1, llms=1)
+            budget = _budget(state, rounds=1, tools=1, llms=1)
             with telemetry.observation(
                 "remediation-generation",
                 "generation",
-                input={"prompt_version": "remediation-v1", "routing_mode": "mock"},
+                input={"prompt_version": "remediation-v2", "routing_mode": inference_mode},
             ) as generation:
-                gateway_result = ModelGateway().generate(
-                    prompt="Propose one typed bounded remediation", mode="mock"
+                prompt = (
+                    "Given the grounded diagnosis, call submit_remediation exactly once. The "
+                    "proposal does not authorize execution. Target only the supplied component "
+                    "in target-app and choose the least risky allowlisted action.\n"
+                    + json.dumps({"incident_id": state["incident_id"], "component": state.get("component", "rag-api"), "diagnosis": state.get("diagnosis")}, sort_keys=True, default=str)
                 )
+                gateway_result = model_gateway.generate(
+                    prompt=prompt,
+                    mode=inference_mode,
+                    tools=[REMEDIATION_TOOL],
+                    tool_choice={"type": "function", "function": {"name": "submit_remediation"}},
+                )
+                if repository:
+                    from .db import record_model_call
+                    record_model_call(gateway_result, related_id=state["incident_id"])
                 if generation is not None:
                     generation.update(
                         output={"outcome": gateway_result.outcome},
                         metadata={
                             "provider": gateway_result.provider,
                             "model": gateway_result.actual_model,
-                            "external_cost_usd": 0,
+                            "external_cost_usd": str(gateway_result.reported_cost_usd),
                         },
                     )
-            proposal = _proposal(state)
-            result = {"workflow_state": "REMEDIATION_PROPOSED", "proposed_action": proposal, "budget": budget}
+            if inference_mode == "mock":
+                proposal = _proposal(state)
+            elif len(gateway_result.tool_calls) == 1 and gateway_result.tool_calls[0].name == "submit_remediation":
+                raw = gateway_result.tool_calls[0].arguments
+                parameters = raw.get("parameters")
+                if not isinstance(parameters, dict) or raw.get("namespace") != "target-app" or raw.get("workload") != state.get("component", "rag-api"):
+                    proposal = {"action_type": "invalid_model_proposal", "namespace": str(raw.get("namespace", "")), "workload": str(raw.get("workload", "")), "parameters": {}}
+                else:
+                    parameters = {**parameters, "incident_id": state["incident_id"]}
+                    action = Action(str(raw.get("action_type", "")), "target-app", str(raw["workload"]), parameters)
+                    proposal = {
+                        "action_type": action.action_type,
+                        "namespace": action.namespace,
+                        "workload": action.workload,
+                        "parameters": action.parameters,
+                        "action_hash": action.action_hash,
+                        "justification": str(raw.get("justification", ""))[:500],
+                        "expected_outcome": str(raw.get("expected_outcome", ""))[:300],
+                        "rollback": str(raw.get("rollback", ""))[:300],
+                    }
+            else:
+                proposal = {"action_type": "invalid_model_proposal", "namespace": "target-app", "workload": state.get("component", "rag-api"), "parameters": {}}
+            result = {
+                "workflow_state": "REMEDIATION_PROPOSED",
+                "proposed_action": proposal,
+                "budget": budget,
+                "model_calls": [
+                    *state.get("model_calls", []),
+                    {
+                        "component": "remediation_agent",
+                        "request_id": gateway_result.request_id,
+                        "model": gateway_result.actual_model,
+                        "provider": gateway_result.provider,
+                        "prompt_tokens": gateway_result.prompt_tokens,
+                        "completion_tokens": gateway_result.completion_tokens,
+                        "latency_ms": gateway_result.latency_ms,
+                        "cost_usd": str(gateway_result.reported_cost_usd),
+                        "tool_calls": len(gateway_result.tool_calls),
+                    },
+                ],
+            }
             if obs is not None:
                 obs.update(output=result)
+            if repository:
+                repository.record_transition(
+                    state["incident_id"], state.get("workflow_state"),
+                    "REMEDIATION_PROPOSED", "remediation-agent",
+                )
             return result
 
     def authorization(state: WorkflowState) -> dict[str, Any]:
@@ -231,7 +419,12 @@ def build_workflow(
         else:
             windows = int(state.get("verification", {}).get("healthy_windows", 3))
             resolved = windows >= 3 and state.get("execution", {}).get("status") not in {"failed"}
-            result = {"healthy_windows": windows, "resolved": resolved}
+            result = {
+                "healthy_windows": windows,
+                "resolved": resolved,
+                "verification_mode": "simulated",
+                "source": "deterministic-test-fixture",
+            }
         with telemetry.observation("recovery-verification", "evaluator", input=state.get("execution")) as obs:
             if obs is not None:
                 obs.update(output=result)
@@ -239,7 +432,10 @@ def build_workflow(
             terminal = "RESOLVED" if resolved else "ROLLED_BACK"
             repository.record_transition(state["incident_id"], state.get("workflow_state"), terminal, "verification-worker")
             if resolved:
-                repository.publish_memory(state["incident_id"], state.get("component", "rag-api"), state.get("diagnosis", {}), state.get("execution", {}))
+                repository.publish_memory(
+                    state["incident_id"], state.get("component", "rag-api"),
+                    state.get("diagnosis", {}), state.get("execution", {}), result,
+                )
         return {"workflow_state": "RESOLVED" if resolved else "ROLLED_BACK", "verification": result, "memory_published": resolved}
 
     builder = StateGraph(WorkflowState)
@@ -270,8 +466,8 @@ def build_workflow(
 
 
 @contextmanager
-def postgres_workflow(*, mode: Literal["single_agent", "multi_agent"] = "multi_agent", executor: Executor | None = None, verifier: Verifier | None = None, repository: Repository | None = None) -> Iterator[Any]:
+def postgres_workflow(*, mode: Literal["single_agent", "multi_agent"] = "multi_agent", executor: Executor | None = None, verifier: Verifier | None = None, repository: Repository | None = None, gateway: ModelGateway | None = None, inference_mode: Mode = "free") -> Iterator[Any]:
     os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
     with PostgresSaver.from_conn_string(settings.database_url) as saver:
         saver.setup()
-        yield build_workflow(checkpointer=saver, mode=mode, executor=executor, verifier=verifier, repository=repository)
+        yield build_workflow(checkpointer=saver, mode=mode, executor=executor, verifier=verifier, repository=repository, gateway=gateway, inference_mode=inference_mode)

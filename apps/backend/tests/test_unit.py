@@ -10,7 +10,14 @@ from datetime import datetime, timedelta, timezone
 
 from agentops.db import chunk_text
 from agentops.embeddings import DIMENSIONS, embed
-from agentops.grounding import GroundedAnswer, GroundingError, validate_grounded_answer
+from agentops.grounding import (
+    GroundedAnswer,
+    GroundingError,
+    StructuredAnswerDelta,
+    parse_grounded_answer,
+    parse_structured_grounded_answer,
+    validate_grounded_answer,
+)
 from agentops.model_gateway import (
     FreeCapacityUnavailable,
     ModelGateway,
@@ -27,8 +34,16 @@ from agentops.observability import (
 from agentops.policy import Action, PolicyContext, Risk, approval_is_valid, authorize, classify
 from agentops.telemetry import Telemetry, sanitize
 from agentops.workflow import build_workflow
+from agentops.workflow_repository import memory_quality, recovery_summary
 from agentops.kube_executor import KubernetesHealthVerifier, KubernetesPodRecreator
-from agentops.chaos import ChaosManifest, sign_manifest, validate_blast_radius, verify_manifest
+from agentops.chaos import (
+    ChaosManifest,
+    prepare_scenario,
+    scenario_catalog,
+    sign_manifest,
+    validate_blast_radius,
+    verify_manifest,
+)
 from agentops.benchmark import CONFIGURATIONS, load_suite, run_scenario
 from agentops.r1_acceptance import main as live_r1_acceptance
 from pathlib import Path
@@ -61,6 +76,20 @@ class GroundingTests(unittest.TestCase):
     def test_supplied_citation_is_accepted(self) -> None:
         value = GroundedAnswer("supported", ("known",))
         self.assertEqual(validate_grounded_answer(value, {"known"}), value)
+
+    def test_runtime_answer_requires_inline_retrieved_citations(self) -> None:
+        chunks = [{"id": "known"}]
+        parsed = parse_grounded_answer("Supported fact [chunk:known]", chunks)
+        self.assertEqual(parsed.citation_ids, ("known",))
+        with self.assertRaises(GroundingError):
+            parse_grounded_answer("Unsupported fact [chunk:invented]", chunks)
+
+    def test_structured_answer_streams_prose_and_validates_declared_citations(self) -> None:
+        decoder = StructuredAnswerDelta()
+        fragments = ['{"answer":"Supported ', 'fact [chunk:known]","citation_ids":["known"]}']
+        self.assertEqual("".join(decoder.feed(item) for item in fragments), "Supported fact [chunk:known]")
+        parsed = parse_structured_grounded_answer(decoder.raw, [{"id": "known"}])
+        self.assertEqual(parsed.citation_ids, ("known",))
 
 
 class ModelGatewayTests(unittest.TestCase):
@@ -160,6 +189,61 @@ class ModelGatewayTests(unittest.TestCase):
         self.assertEqual(first.text, second.text)
         self.assertEqual(gateway.ledger.total, 0)
 
+    def test_free_router_enforces_zero_price_and_real_tool_call(self) -> None:
+        captured: dict = {}
+
+        def transport(payload: dict) -> dict:
+            captured.update(payload)
+            return {
+                "id": "gen-free",
+                "model": "example/capable:free",
+                "provider": "ExampleProvider",
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8, "cost": 0},
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {"name": "submit", "arguments": '{"value":"ok"}'},
+                        }],
+                    },
+                }],
+            }
+
+        result = ModelGateway().generate(
+            prompt="use the tool",
+            mode="free",
+            transport=transport,
+            tools=[{"type": "function", "function": {"name": "submit", "parameters": {"type": "object"}}}],
+            tool_choice={"type": "function", "function": {"name": "submit"}},
+            response_format={"type": "json_schema", "json_schema": {"name": "result", "strict": True, "schema": {"type": "object"}}},
+        )
+        self.assertEqual(captured["model"], "openrouter/free")
+        self.assertEqual(captured["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+        self.assertTrue(captured["provider"]["require_parameters"])
+        self.assertEqual(result.actual_model, "example/capable:free")
+        self.assertEqual(result.provider, "ExampleProvider")
+        self.assertEqual(result.tool_calls[0].arguments, {"value": "ok"})
+
+    def test_free_router_rejects_paid_model_even_when_cost_claims_zero(self) -> None:
+        with self.assertRaises(PolicyViolation):
+            ModelGateway().generate(
+                prompt="never paid",
+                mode="free",
+                transport=lambda _: {
+                    "model": "example/paid",
+                    "provider": "bad",
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0},
+                    "choices": [{"finish_reason": "stop", "message": {"content": "no"}}],
+                },
+            )
+
+    def test_runtime_without_key_fails_instead_of_using_mock(self) -> None:
+        with self.assertRaises(FreeCapacityUnavailable):
+            ModelGateway(api_key=None).generate(prompt="real only", mode="free")
+
 
 class ObservabilityTests(unittest.TestCase):
     def test_metric_contract_has_exactly_ten_fixed_series(self) -> None:
@@ -190,6 +274,39 @@ class DecisionProvenanceTests(unittest.TestCase):
         self.assertEqual(cleaned["nested"]["password"], "[REDACTED]")
         self.assertEqual(len(cleaned["text"]), 2048)
         self.assertFalse(Telemetry().enabled)
+
+
+class VerifiedMemoryTests(unittest.TestCase):
+    def test_quality_score_is_derived_from_recovery_evidence(self) -> None:
+        real_score, real_parts = memory_quality(
+            {"supporting_evidence": ["pod-ready", "deployment-ready"], "confidence": "high"},
+            {"status": "completed", "execution_mode": "kubernetes"},
+            {"resolved": True, "healthy_windows": 3, "verification_mode": "kubernetes"},
+        )
+        simulated_score, _ = memory_quality(
+            {"supporting_evidence": ["pod-ready"], "confidence": "medium"},
+            {"status": "completed", "execution_mode": "simulated"},
+            {"resolved": True, "healthy_windows": 3, "verification_mode": "simulated"},
+        )
+        self.assertEqual(real_score, 0.9)
+        self.assertEqual(real_parts["execution_provenance"], 0.15)
+        self.assertLess(simulated_score, real_score)
+        self.assertNotEqual(real_score, 1.0)
+
+    def test_recovery_summary_names_cause_action_target_and_verification(self) -> None:
+        summary = recovery_summary(
+            root_cause="readiness probe regression",
+            action_type="recreate_pod",
+            workload="rag-api",
+            execution_mode="kubernetes",
+            verification={"resolved": True, "healthy_windows": 3},
+            recovery_duration_ms=12500,
+        )
+        self.assertIn("Root cause: readiness probe regression", summary)
+        self.assertIn("Recovered rag-api by recreate pod", summary)
+        self.assertIn("Kubernetes API", summary)
+        self.assertIn("3 healthy verification windows", summary)
+        self.assertIn("12.5 seconds", summary)
 
 
 class PolicyTests(unittest.TestCase):
@@ -233,7 +350,7 @@ class LangGraphWorkflowTests(unittest.TestCase):
 
     def test_two_specialized_agents_resolve_r1_with_shared_budget(self) -> None:
         calls: list[str] = []
-        graph = build_workflow(executor=lambda action: calls.append(action.action_hash) or {"status": "completed", "action_hash": action.action_hash})
+        graph = build_workflow(inference_mode="mock", executor=lambda action: calls.append(action.action_hash) or {"status": "completed", "action_hash": action.action_hash})
         result = graph.invoke(self.initial(), {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 24})
         self.assertEqual(result["workflow_state"], "RESOLVED")
         self.assertEqual(result["budget"]["llm_calls"], 2)
@@ -241,14 +358,14 @@ class LangGraphWorkflowTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_insufficient_evidence_is_inconclusive(self) -> None:
-        graph = build_workflow()
+        graph = build_workflow(inference_mode="mock")
         result = graph.invoke(self.initial(evidence=[]), {"configurable": {"thread_id": str(uuid.uuid4())}})
         self.assertEqual(result["workflow_state"], "INCONCLUSIVE")
         self.assertNotIn("execution", result)
 
     def test_r3_never_executes(self) -> None:
         calls: list[str] = []
-        graph = build_workflow(executor=lambda action: calls.append(action.action_hash) or {})
+        graph = build_workflow(inference_mode="mock", executor=lambda action: calls.append(action.action_hash) or {})
         result = graph.invoke(self.initial(requested_action_type="delete_database"), {"configurable": {"thread_id": str(uuid.uuid4())}})
         self.assertEqual(result["workflow_state"], "ESCALATED")
         self.assertEqual(calls, [])
@@ -257,11 +374,11 @@ class LangGraphWorkflowTests(unittest.TestCase):
         saver = InMemorySaver()
         calls: list[str] = []
         config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 24}
-        graph = build_workflow(checkpointer=saver, executor=lambda action: calls.append(action.action_hash) or {"status": "completed"})
+        graph = build_workflow(checkpointer=saver, inference_mode="mock", executor=lambda action: calls.append(action.action_hash) or {"status": "completed"})
         paused = graph.invoke(self.initial(requested_action_type="scale_workload"), config)
         self.assertIn("__interrupt__", paused)
         payload = paused["__interrupt__"][0].value
-        rebuilt = build_workflow(checkpointer=saver, executor=lambda action: calls.append(action.action_hash) or {"status": "completed"})
+        rebuilt = build_workflow(checkpointer=saver, inference_mode="mock", executor=lambda action: calls.append(action.action_hash) or {"status": "completed"})
         resumed = rebuilt.invoke(Command(resume={
             "approved": True,
             "action_hash": payload["action_hash"],
@@ -271,7 +388,7 @@ class LangGraphWorkflowTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_single_agent_baseline_remains_comparable(self) -> None:
-        result = build_workflow(mode="single_agent").invoke(
+        result = build_workflow(mode="single_agent", inference_mode="mock").invoke(
             self.initial(), {"configurable": {"thread_id": str(uuid.uuid4())}}
         )
         self.assertEqual(result["workflow_state"], "RESOLVED")
@@ -313,6 +430,8 @@ class KubernetesExecutorTests(unittest.TestCase):
         action = Action("recreate_pod", "target-app", "rag-api", {"incident_id": "i-1"})
         result = KubernetesPodRecreator(httpx.MockTransport(handler))(action)
         self.assertEqual(result["pod"], "rag-api-dead")
+        self.assertEqual(result["execution_mode"], "kubernetes")
+        self.assertEqual(result["executor"], "kubernetes-api")
         self.assertEqual([request.method for request in requests], ["GET", "DELETE"])
         self.assertIn("uid-1", requests[1].content.decode())
 
@@ -350,7 +469,11 @@ class KubernetesExecutorTests(unittest.TestCase):
         result = KubernetesHealthVerifier(
             httpx.MockTransport(handler), interval_seconds=0, recovery_grace_seconds=0
         )(action)
-        self.assertEqual(result, {"healthy_windows": 3, "resolved": True})
+        self.assertEqual(result["healthy_windows"], 3)
+        self.assertTrue(result["resolved"])
+        self.assertEqual(result["verification_mode"], "kubernetes")
+        self.assertEqual(result["target"], "target-app/rag-api")
+        self.assertEqual(len(result["observations"]), 3)
 
 
 class ChaosManifestTests(unittest.TestCase):
@@ -398,6 +521,24 @@ class ChaosManifestTests(unittest.TestCase):
             marker = Path(lease_dir) / f"{experiment_id}.lease"
             self.assertTrue(marker.is_file())
             self.assertIn(str(experiment_id), marker.read_text(encoding="ascii"))
+
+    def test_operator_catalog_exposes_only_controller_supported_scenarios(self) -> None:
+        scenarios = scenario_catalog()
+        self.assertEqual(len(scenarios), 6)
+        self.assertTrue(all(item["risk"] == "R2" for item in scenarios))
+        self.assertNotIn("network_delay", {item["fault"] for item in scenarios})
+        self.assertIn("pod_kill", {item["fault"] for item in scenarios})
+
+    def test_prepared_scenario_preserves_ttl_and_blast_radius_guards(self) -> None:
+        manifest = prepare_scenario("application_latency", 90, {"milliseconds": 1200})
+        self.assertEqual(manifest.target, "rag-api")
+        self.assertEqual(manifest.duration_seconds, 90)
+        self.assertEqual(manifest.parameters["milliseconds"], 1200)
+        validate_blast_radius(manifest)
+        with self.assertRaises(ValueError):
+            prepare_scenario("unsupported-infrastructure-fault", 60, {})
+        with self.assertRaises(ValueError):
+            prepare_scenario("application_latency", 60, {"milliseconds": 6000})
 
 
 class BenchmarkHarnessTests(unittest.TestCase):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -62,7 +63,14 @@ class KubernetesPodRecreator:
                 json={"kind": "DeleteOptions", "apiVersion": "v1", "gracePeriodSeconds": 0, "preconditions": {"uid": uid}},
             )
             deleted.raise_for_status()
-            return {"status": "completed", "pod": name, "uid": uid, "action_hash": action.action_hash}
+            return {
+                "status": "completed",
+                "execution_mode": "kubernetes",
+                "executor": "kubernetes-api",
+                "pod": name,
+                "uid": uid,
+                "action_hash": action.action_hash,
+            }
 
 
 class KubernetesHealthVerifier:
@@ -93,6 +101,7 @@ class KubernetesHealthVerifier:
         if action.workload not in KubernetesPodRecreator.ALLOWED_WORKLOADS:
             raise PermissionError("verification target is outside the allowlist")
         healthy_windows = 0
+        observations: list[dict[str, Any]] = []
         headers = {"Authorization": f"Bearer {self.token}"}
         with httpx.Client(
             base_url=self.base_url,
@@ -126,9 +135,30 @@ class KubernetesHealthVerifier:
                     and not item.get("metadata", {}).get("deletionTimestamp")
                     for item in items
                 )
+                observation = {
+                    "desired_replicas": desired,
+                    "available_replicas": available,
+                    "observed_generation": observed,
+                    "deployment_generation": generation,
+                    "ready_pods": sum(
+                        1 for item in items
+                        if any(
+                            condition.get("type") == "Ready" and condition.get("status") == "True"
+                            for condition in item.get("status", {}).get("conditions", [])
+                        ) and not item.get("metadata", {}).get("deletionTimestamp")
+                    ),
+                    "sampled_at": datetime.now(timezone.utc).isoformat(),
+                }
+                observations.append(observation)
                 if available < desired or observed < generation or not pods_ready:
                     if time.monotonic() >= recovery_deadline:
-                        return {"healthy_windows": 0, "resolved": False}
+                        return {
+                            "healthy_windows": 0,
+                            "resolved": False,
+                            "verification_mode": "kubernetes",
+                            "target": f"{action.namespace}/{action.workload}",
+                            "observations": observations[-10:],
+                        }
                     time.sleep(min(5, max(self.recovery_grace_seconds, 0)))
                     continue
                 healthy_windows += 1
@@ -159,7 +189,27 @@ class KubernetesHealthVerifier:
                     and not item.get("metadata", {}).get("deletionTimestamp")
                     for item in items
                 )
+                observations.append({
+                    "desired_replicas": desired,
+                    "available_replicas": available,
+                    "observed_generation": observed,
+                    "deployment_generation": generation,
+                    "ready_pods": sum(
+                        1 for item in items
+                        if any(
+                            condition.get("type") == "Ready" and condition.get("status") == "True"
+                            for condition in item.get("status", {}).get("conditions", [])
+                        ) and not item.get("metadata", {}).get("deletionTimestamp")
+                    ),
+                    "sampled_at": datetime.now(timezone.utc).isoformat(),
+                })
                 if available < desired or observed < generation or not pods_ready:
                     break
                 healthy_windows += 1
-        return {"healthy_windows": healthy_windows, "resolved": healthy_windows == 3}
+        return {
+            "healthy_windows": healthy_windows,
+            "resolved": healthy_windows == 3,
+            "verification_mode": "kubernetes",
+            "target": f"{action.namespace}/{action.workload}",
+            "observations": observations[-10:],
+        }
