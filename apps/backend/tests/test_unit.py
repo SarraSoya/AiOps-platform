@@ -7,6 +7,7 @@ import uuid
 import os
 import tempfile
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from agentops.db import chunk_text
 from agentops.embeddings import DIMENSIONS, embed
@@ -20,10 +21,18 @@ from agentops.grounding import (
 )
 from agentops.model_gateway import (
     FreeCapacityUnavailable,
+    GatewayResult,
     ModelGateway,
     PolicyViolation,
+    ToolCall,
     ZeroCostLedger,
     validate_catalog,
+)
+from agentops.provider_gateway import (
+    Capabilities,
+    DurableStateStore,
+    ProviderHTTPError,
+    ProviderNeutralGateway,
 )
 from agentops.observability import (
     METRIC_CONTRACT,
@@ -118,6 +127,111 @@ class ModelGatewayTests(unittest.TestCase):
         with self.assertRaises(PolicyViolation):
             ledger.record("unknown", "unknown")
         self.assertEqual(ledger.total, 0)
+
+
+class _StubProvider:
+    def __init__(self, name, outcome, *, capabilities=None):
+        self.name = name
+        self.outcome = outcome
+        self.capabilities = capabilities or Capabilities()
+        self.enabled = True
+        self.api_key = "configured"
+        self._models = (f"{name}/model",)
+        self.cost_policy = "known_zero"
+
+    def generate(self, request, timeout):
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome, f"{self.name}/model", httpx.Headers()
+
+    def settled_cost(self, body):
+        return Decimal("0"), "known_zero"
+
+
+class ProviderNeutralGatewayTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.models = [
+            {
+                "id": "example/capable:free",
+                "pricing": {"prompt": "0", "completion": "0", "request": "0"},
+                "supported_parameters": ["tools", "max_tokens"],
+            },
+            {
+                "id": "example/paid",
+                "pricing": {"prompt": "0.1", "completion": "0", "request": "0"},
+                "supported_parameters": ["tools"],
+            },
+        ]
+
+    @staticmethod
+    def body(model="fallback/model"):
+        return {
+            "id": "generation-1",
+            "model": model,
+            "choices": [{"finish_reason": "stop", "message": {"content": "grounded result"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+        }
+
+    def test_provider_failover_records_reason(self) -> None:
+        primary = _StubProvider(
+            "primary",
+            ProviderHTTPError("unavailable", code="daily_quota", retryable=False, quota_exhausted=True),
+        )
+        fallback = _StubProvider("fallback", self.body())
+        gateway = ProviderNeutralGateway([primary, fallback], state_store=DurableStateStore())
+        result = gateway.generate(prompt="bounded request")
+        self.assertEqual(result.provider, "fallback")
+        self.assertIn("primary: daily_quota", result.fallback_reason)
+
+    def test_daily_quota_exhaustion_is_durable_and_excluded(self) -> None:
+        reset = datetime.now(timezone.utc) + timedelta(hours=8)
+        primary = _StubProvider(
+            "primary",
+            ProviderHTTPError(
+                "daily exhausted", code="daily_quota", retryable=False,
+                quota_exhausted=True, reset_at=reset,
+            ),
+        )
+        fallback = _StubProvider("fallback", self.body())
+        store = DurableStateStore()
+        gateway = ProviderNeutralGateway([primary, fallback], state_store=store)
+        gateway.generate(prompt="first request")
+        self.assertEqual(store.get("primary").health, "exhausted")
+        primary.outcome = self.body("primary/model")
+        self.assertEqual(gateway.generate(prompt="second request").provider, "fallback")
+
+    def test_complete_provider_unavailability_is_explicit(self) -> None:
+        provider = _StubProvider(
+            "only",
+            ProviderHTTPError("offline", code="offline", retryable=False),
+        )
+        gateway = ProviderNeutralGateway([provider], state_store=DurableStateStore())
+        with self.assertRaises(FreeCapacityUnavailable):
+            gateway.generate(prompt="must not fabricate")
+
+    def test_credentials_are_rejected_before_routing(self) -> None:
+        gateway = ProviderNeutralGateway(
+            [_StubProvider("available", self.body("available/model"))],
+            state_store=DurableStateStore(),
+        )
+        with self.assertRaises(PolicyViolation):
+            gateway.generate(prompt="aws_secret_access_key=abcdefghijklmnopqrstuv")
+
+
+class ModelGatewayRoutingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.models = [
+            {
+                "id": "example/capable:free",
+                "pricing": {"prompt": "0", "completion": "0", "request": "0"},
+                "supported_parameters": ["tools", "max_tokens"],
+            },
+            {
+                "id": "example/paid",
+                "pricing": {"prompt": "0.1", "completion": "0", "request": "0"},
+                "supported_parameters": ["tools"],
+            },
+        ]
 
     def test_auto_free_rejects_model_outside_allowlist(self) -> None:
         snapshot = validate_catalog(self.models)
@@ -393,6 +507,68 @@ class LangGraphWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(result["workflow_state"], "RESOLVED")
         self.assertEqual(result["budget"]["llm_calls"], 1)
+
+    def test_real_agent_tools_are_scoped_to_incident_evidence_and_workload(self) -> None:
+        captured: list[dict] = []
+
+        class CapturingGateway:
+            def generate(self, **kwargs):
+                captured.append(kwargs)
+                task = kwargs["task_type"]
+                arguments = (
+                    {
+                        "cause": "pod readiness failure",
+                        "component": "rag-api",
+                        "supporting_evidence": ["pod-ready"],
+                        "contradicting_evidence": [],
+                        "confidence": "high",
+                    }
+                    if task == "investigation"
+                    else {
+                        "action_type": "recreate_pod",
+                        "namespace": "target-app",
+                        "workload": "rag-api",
+                        "parameters": {},
+                        "justification": "grounded readiness failure",
+                        "expected_outcome": "restore readiness",
+                        "rollback": "controller recreates replacement",
+                    }
+                )
+                return GatewayResult(
+                    text="",
+                    request_id=str(uuid.uuid4()),
+                    requested_mode="free",
+                    requested_model="openrouter/free",
+                    actual_model="example/capable:free",
+                    provider="ExampleProvider",
+                    candidate_pool_hash=None,
+                    prompt_tokens=10,
+                    completion_tokens=5,
+                    reported_cost_usd=Decimal("0"),
+                    latency_ms=1,
+                    retry_count=0,
+                    tool_calls=(ToolCall("call-1", kwargs["tool_choice"]["function"]["name"], arguments),),
+                    task_type=task,
+                )
+
+        graph = build_workflow(
+            inference_mode="free",
+            gateway=CapturingGateway(),
+            executor=lambda action: {"status": "completed", "action_hash": action.action_hash},
+            verifier=lambda _: {"resolved": True, "healthy_windows": 3},
+        )
+        result = graph.invoke(
+            self.initial(),
+            {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 24},
+        )
+
+        self.assertEqual(result["workflow_state"], "RESOLVED")
+        investigation = captured[0]["tools"][0]["function"]["parameters"]["properties"]
+        remediation = captured[1]["tools"][0]["function"]["parameters"]["properties"]
+        self.assertEqual(investigation["component"]["enum"], ["rag-api"])
+        self.assertEqual(investigation["supporting_evidence"]["items"]["enum"], ["pod-ready"])
+        self.assertEqual(remediation["namespace"]["enum"], ["target-app"])
+        self.assertEqual(remediation["workload"]["enum"], ["rag-api"])
 
 
 class KubernetesExecutorTests(unittest.TestCase):

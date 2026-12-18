@@ -82,15 +82,18 @@ resource "aws_instance" "worker" {
 }
 
 resource "aws_security_group" "database" {
-  count       = var.database_profile == "rds_gp2" ? 1 : 0
+  count       = var.database_profile != "ebs_pgvector" ? 1 : 0
   name_prefix = "agentops-postgres-"
   description = "Private PostgreSQL access from the AgentOps node only"
   vpc_id      = data.aws_vpc.default.id
   ingress {
-    protocol        = "tcp"
-    from_port       = 5432
-    to_port         = 5432
-    security_groups = [aws_security_group.node.id]
+    protocol  = "tcp"
+    from_port = 5432
+    to_port   = 5432
+    security_groups = concat(
+      [aws_security_group.node.id],
+      var.enable_ha_profile ? [aws_security_group.ha_node[0].id] : [],
+    )
   }
   egress {
     protocol    = "-1"
@@ -102,14 +105,14 @@ resource "aws_security_group" "database" {
 }
 
 resource "aws_db_subnet_group" "database" {
-  count      = var.database_profile == "rds_gp2" ? 1 : 0
+  count      = var.database_profile != "ebs_pgvector" ? 1 : 0
   name       = "agentops-postgres"
   subnet_ids = data.aws_subnets.default.ids
   tags       = merge(local.tags, { Phase = "7" })
 }
 
 resource "aws_db_instance" "database" {
-  count                        = var.database_profile == "rds_gp2" ? 1 : 0
+  count                        = var.database_profile != "ebs_pgvector" ? 1 : 0
   identifier                   = "agentops-postgres"
   engine                       = "postgres"
   engine_version               = "16.4"
@@ -122,7 +125,7 @@ resource "aws_db_instance" "database" {
   username                     = "agentops"
   password                     = var.rds_password
   publicly_accessible          = false
-  multi_az                     = false
+  multi_az                     = var.database_profile == "rds_multi_az"
   vpc_security_group_ids       = [aws_security_group.database[0].id]
   db_subnet_group_name         = aws_db_subnet_group.database[0].name
   backup_retention_period      = 1
@@ -218,7 +221,7 @@ check "optional_feature_prerequisites" {
     error_message = "The optional ALB requires an ACM certificate in us-east-1."
   }
   assert {
-    condition     = var.database_profile != "rds_gp2" || length(var.rds_password) >= 24
+    condition     = var.database_profile == "ebs_pgvector" || length(var.rds_password) >= 24
     error_message = "The conditional RDS profile requires a strong untracked password."
   }
 }

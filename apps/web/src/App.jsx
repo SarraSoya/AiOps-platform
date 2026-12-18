@@ -45,7 +45,7 @@ export default function App() {
     <div className="workspace">
       <header className="topbar"><button className="mobile-menu" onClick={() => setSidebar(true)}><Icon name="menu" /></button><div><span>AgentOps</span><b>/</b><strong>{routeLabel}</strong></div><div className="topbar-right"><Badge tone="info">AWS · us-east-1</Badge><span className="utc-clock">{new Intl.DateTimeFormat(undefined, { timeZoneName: "short", hour: "2-digit", minute: "2-digit" }).format(new Date())}</span></div></header>
       <main className="content">{page}</main>
-      <footer className="app-footer"><span>Controlled multi-agent AIOps · learner-lab</span><span>R3 actions forbidden · exact approvals · durable audit</span></footer>
+      <footer className="app-footer"><span>Controlled multi-agent AIOps · learner-lab</span><span>Prohibited actions blocked · integrity-bound approvals · durable audit</span></footer>
     </div>
   </div>;
 }

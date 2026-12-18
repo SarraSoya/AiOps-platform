@@ -20,9 +20,20 @@ SOURCES = (
     ROOT / "deploy" / "aws" / "backup-postgres.sh",
     ROOT / "deploy" / "aws" / "restore-postgres.sh",
     ROOT / "deploy" / "chaos",
+    ROOT / "infra" / "terraform" / "main.tf",
+    ROOT / "infra" / "terraform" / "optional.tf",
+    ROOT / "infra" / "terraform" / "ha.tf",
+    ROOT / "infra" / "terraform" / "outputs.tf",
+    ROOT / "infra" / "terraform" / "variables.tf",
+    ROOT / "infra" / "terraform" / "versions.tf",
+    ROOT / "config" / "agentops.example.json",
     ROOT / "config" / "benchmark-scenarios.json",
+    ROOT / "tests",
+    ROOT / "tools" / "run_tests.py",
     ROOT / "tools" / "phase1_acceptance.py",
     ROOT / "tools" / "phase3_acceptance.py",
+    ROOT / "tools" / "reindex_embeddings.py",
+    ROOT / "tools" / "reset_test_operations.py",
 )
 
 

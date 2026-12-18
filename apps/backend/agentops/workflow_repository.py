@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from .db import connect
-from .embeddings import as_pgvector, embed
+from .embeddings import MODEL_ID, as_pgvector, embed
 from .policy import Action, Decision
 
 
@@ -169,7 +169,7 @@ class PostgresWorkflowRepository:
         limit: int = 3,
     ) -> list[dict[str, Any]]:
         bounded_limit = min(max(limit, 1), 5)
-        vector = as_pgvector(embed(query_text))
+        vector = as_pgvector(embed(query_text, purpose="query"))
         query_hash = hashlib.sha256(query_text.encode()).hexdigest()
         with connect() as connection:
             rows = list(connection.execute(
@@ -195,10 +195,12 @@ class PostgresWorkflowRepository:
                 WHERE memory.environment='learner-lab'
                   AND memory.component=%s
                   AND memory.incident_id<>%s
+                  AND memory.embedding_model=%s
+                  AND memory.embedding_version=2
                 ORDER BY memory.embedding <=> %s::vector, memory.quality_score DESC
                 LIMIT %s
                 """,
-                (vector, component, investigating_incident_id, vector, bounded_limit),
+                (vector, component, investigating_incident_id, MODEL_ID, vector, bounded_limit),
             ).fetchall())
             for rank, row in enumerate(rows, start=1):
                 similarity = max(-1.0, min(1.0, float(row["similarity"])))
@@ -278,10 +280,11 @@ class PostgresWorkflowRepository:
                      configuration_version, summary, embedding, evidence_refs,
                      action_outcomes, quality_score, root_cause,
                      verification_evidence, recovery_duration_ms,
-                     quality_breakdown, retrieval_text)
+                     quality_breakdown, retrieval_text,
+                     embedding_model, embedding_version)
                 VALUES (%s, %s, 'learner-lab', %s, 'mvp-v1', %s, %s::vector,
                         %s::jsonb, %s::jsonb, %s, %s, %s::jsonb, %s,
-                        %s::jsonb, %s)
+                        %s::jsonb, %s, %s, 2)
                 ON CONFLICT (incident_id) DO UPDATE SET
                     summary=EXCLUDED.summary, embedding=EXCLUDED.embedding,
                     evidence_refs=EXCLUDED.evidence_refs,
@@ -292,6 +295,8 @@ class PostgresWorkflowRepository:
                     recovery_duration_ms=EXCLUDED.recovery_duration_ms,
                     quality_breakdown=EXCLUDED.quality_breakdown,
                     retrieval_text=EXCLUDED.retrieval_text,
+                    embedding_model=EXCLUDED.embedding_model,
+                    embedding_version=EXCLUDED.embedding_version,
                     published_at=now()
                 """,
                 (
@@ -311,7 +316,7 @@ class PostgresWorkflowRepository:
                         "result": persisted_execution,
                     }),
                     Decimal(str(score)), root_cause, json.dumps(verification),
-                    duration, json.dumps(breakdown), retrieval_text,
+                    duration, json.dumps(breakdown), retrieval_text, MODEL_ID,
                 ),
             )
 

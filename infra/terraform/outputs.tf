@@ -34,6 +34,11 @@ output "ecr_repository_url" {
 }
 
 output "rds_endpoint" {
-  value     = var.database_profile == "rds_gp2" ? aws_db_instance.database[0].address : null
+  value     = var.database_profile != "ebs_pgvector" ? aws_db_instance.database[0].address : null
   sensitive = true
+}
+
+output "ha_public_url" {
+  value       = var.enable_ha_profile ? "https://${aws_lb.ha[0].dns_name}" : null
+  description = "Optional three-node profile endpoint; null in the economical profile."
 }

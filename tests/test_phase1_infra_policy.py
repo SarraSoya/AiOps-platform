@@ -19,11 +19,17 @@ class Phase1InfrastructurePolicyTests(unittest.TestCase):
 
     def test_phase7_services_are_explicitly_gated_off_by_default(self) -> None:
         variables = (ROOT / "infra" / "terraform" / "variables.tf").read_text(encoding="utf-8")
-        for name in ("enable_ecr", "enable_optional_worker", "enable_optional_alb"):
+        for name in ("enable_ecr", "enable_optional_worker", "enable_optional_alb", "enable_ha_profile"):
             block = re.search(rf'variable "{name}" \{{([\s\S]*?)\n\}}', variables)
             self.assertIsNotNone(block)
             self.assertRegex(block.group(1), r"default\s*=\s*false")
         self.assertIn('default     = "ebs_pgvector"', variables)
+
+    def test_ha_profile_requires_three_nodes_multi_az_database_and_tls(self) -> None:
+        self.assertIn('count                       = var.enable_ha_profile ? 2 : 0', TF)
+        self.assertIn('multi_az                     = var.database_profile == "rds_multi_az"', TF)
+        self.assertIn('var.database_profile == "rds_multi_az"', TF)
+        self.assertIn('protocol          = "HTTPS"', TF)
 
     def test_conditional_database_is_private_encrypted_and_bounded(self) -> None:
         self.assertRegex(TF, r"publicly_accessible\s*=\s*false")

@@ -100,16 +100,17 @@ async def request_telemetry(request, call_next):
         # Never record request bodies, query strings, headers, or identifiers.
         route = request.scope.get("route")
         route_path = getattr(route, "path", request.url.path)
-        try:
-            await asyncio.to_thread(
-                record_api_request,
-                request.method,
-                route_path,
-                status_code,
-                (time.perf_counter() - started) * 1000,
-            )
-        except Exception:
-            pass
+        if route_path not in {"/health/live", "/health/ready"}:
+            try:
+                await asyncio.to_thread(
+                    record_api_request,
+                    request.method,
+                    route_path,
+                    status_code,
+                    (time.perf_counter() - started) * 1000,
+                )
+            except Exception:
+                pass
 
 
 @app.on_event("startup")
@@ -124,14 +125,15 @@ def live() -> dict[str, str]:
 
 @app.get("/health/ready")
 def ready() -> dict[str, str]:
+    # Application readiness depends on its authoritative store, not on an
+    # optional external inference provider.
     list_documents()
-    test_mode = os.getenv("AGENTOPS_AUTOMATED_TEST") == "true"
-    if not test_mode and (
-        os.getenv("INFERENCE_MODE", "free") != "free"
-        or not os.getenv("OPENROUTER_API_KEY")
-    ):
-        raise HTTPException(status_code=503, detail="governed OpenRouter inference is not configured")
     return {"status": "ready"}
+
+
+@app.get("/health/inference")
+def inference_health() -> dict[str, object]:
+    return {"status": "independent", "providers": runtime_gateway().status()}
 
 
 @app.post("/api/v1/documents", status_code=202)
@@ -217,6 +219,8 @@ def approve_incident_action(incident_id: str, request: ApprovalRequest) -> dict[
     expiry = request.expires_at
     if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="approval expiry must be timezone-aware and in the future")
+    if (expiry - datetime.now(timezone.utc)).total_seconds() > 600:
+        raise HTTPException(status_code=400, detail="approval expiry cannot exceed ten minutes")
     try:
         return serializable(
             approve_action(
@@ -295,9 +299,9 @@ def dashboard_overview() -> dict[str, object]:
     return serializable({
         **command_center_overview(),
         "kubernetes": kubernetes_status(),
-        "inference_mode": os.getenv("INFERENCE_MODE", "free"),
-        "inference_model": os.getenv("OPENROUTER_MODEL", "openrouter/free"),
-        "external_inference_budget_usd": 0,
+        "inference_mode": os.getenv("INFERENCE_MODE", "gateway"),
+        "inference_providers": runtime_gateway().status(),
+        "external_inference_budget_usd": float(os.getenv("INFERENCE_EXTERNAL_BUDGET_USD", "0")),
     })
 
 
@@ -454,7 +458,7 @@ async def query(request: QueryRequest) -> StreamingResponse:
             with telemetry.observation(
                 "rag-grounded-answer",
                 "chain",
-                input={"retrieved_count": len(chunks), "provider": "openrouter", "model": "openrouter/free"},
+                input={"retrieved_count": len(chunks), "routing": "provider-neutral"},
             ) as observation:
                 if active_fault and active_fault["manifest"]["fault"] == "rag_quality":
                     await asyncio.to_thread(
@@ -487,7 +491,9 @@ async def query(request: QueryRequest) -> StreamingResponse:
                         token = await asyncio.wait_for(token_queue.get(), timeout=0.1)
                     except TimeoutError:
                         continue
-                    yield sse("token", {"text": token})
+                    # The browser must treat streamed text as provisional until
+                    # structured parsing, citation validation, and cost policy pass.
+                    yield sse("provisional", {"text": token, "validated": False})
                 gateway_result = await inference
                 grounded = parse_structured_grounded_answer(gateway_result.text, chunks)
                 if observation is not None:
@@ -505,8 +511,8 @@ async def query(request: QueryRequest) -> StreamingResponse:
                 answer="",
                 citations=[],
                 outcome="abstained",
-                generation_provider=gateway_result.provider if gateway_result else "openrouter",
-                external_cost_usd=gateway_result.reported_cost_usd if gateway_result else 0,
+                generation_provider=gateway_result.provider if gateway_result else "unavailable",
+                external_cost_usd=gateway_result.reported_cost_usd if gateway_result else None,
             )
             if gateway_result is not None:
                 record_model_call(gateway_result, related_id=query_id)
@@ -516,6 +522,7 @@ async def query(request: QueryRequest) -> StreamingResponse:
                     "code": getattr(error, "code", "INSUFFICIENT_EVIDENCE"),
                     "detail": str(error),
                     "query_id": query_id,
+                    "invalidate_provisional": True,
                 },
             )
             return
@@ -557,7 +564,7 @@ async def query(request: QueryRequest) -> StreamingResponse:
                 "outcome": "grounded",
                 "provider": gateway_result.provider,
                 "model": gateway_result.actual_model,
-                "external_cost_usd": float(gateway_result.reported_cost_usd),
+                "external_cost_usd": float(gateway_result.reported_cost_usd) if gateway_result.reported_cost_usd is not None else None,
                 "inference_mode": gateway_result.requested_mode,
                 "prompt_tokens": gateway_result.prompt_tokens,
                 "completion_tokens": gateway_result.completion_tokens,
@@ -565,6 +572,7 @@ async def query(request: QueryRequest) -> StreamingResponse:
                 "request_latency_ms": latency_ms,
                 "time_to_first_token_ms": gateway_result.time_to_first_token_ms,
                 "retry_count": gateway_result.retry_count,
+                "fallback_reason": getattr(gateway_result, "fallback_reason", None),
             },
         )
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import os
 from contextlib import contextmanager
@@ -142,6 +143,28 @@ def build_workflow(
 
     def investigate(state: WorkflowState) -> dict[str, Any]:
         evidence = state.get("evidence", [])[:8]
+        investigation_tool = copy.deepcopy(INVESTIGATION_TOOL)
+        investigation_properties = investigation_tool["function"]["parameters"]["properties"]
+        investigation_properties["component"] = {
+            "type": "string",
+            "enum": [state.get("component", "rag-api")],
+        }
+        supporting_ids = [
+            str(item.get("id"))
+            for item in evidence
+            if item.get("direct") and item.get("supports")
+        ]
+        evidence_ids = [str(item.get("id")) for item in evidence]
+        if supporting_ids:
+            investigation_properties["supporting_evidence"]["items"] = {
+                "type": "string",
+                "enum": supporting_ids,
+            }
+        if evidence_ids:
+            investigation_properties["contradicting_evidence"]["items"] = {
+                "type": "string",
+                "enum": evidence_ids,
+            }
         memory_query = json.dumps(
             {
                 "component": state.get("component", "rag-api"),
@@ -178,8 +201,9 @@ def build_workflow(
                 gateway_result = model_gateway.generate(
                     prompt=prompt,
                     mode=inference_mode,
-                    tools=[INVESTIGATION_TOOL],
+                    tools=[investigation_tool],
                     tool_choice={"type": "function", "function": {"name": "submit_investigation"}},
+                    task_type="investigation",
                 )
                 if repository:
                     from .db import record_model_call
@@ -269,6 +293,11 @@ def build_workflow(
         return {"action_type": action.action_type, "namespace": action.namespace, "workload": action.workload, "parameters": action.parameters, "action_hash": action.action_hash, "justification": "supported by cited investigation evidence", "expected_outcome": "restore readiness", "rollback": "controller recreates replacement"}
 
     def remediate(state: WorkflowState) -> dict[str, Any]:
+        remediation_tool = copy.deepcopy(REMEDIATION_TOOL)
+        remediation_tool["function"]["parameters"]["properties"]["workload"] = {
+            "type": "string",
+            "enum": [state.get("component", "rag-api")],
+        }
         with telemetry.observation("remediation-agent", "agent", input={"incident_id": state["incident_id"], "diagnosis": state.get("diagnosis")}, metadata={"agent_id": "remediation"}) as obs:
             budget = _budget(state, rounds=1, tools=1, llms=1)
             with telemetry.observation(
@@ -285,8 +314,9 @@ def build_workflow(
                 gateway_result = model_gateway.generate(
                     prompt=prompt,
                     mode=inference_mode,
-                    tools=[REMEDIATION_TOOL],
+                    tools=[remediation_tool],
                     tool_choice={"type": "function", "function": {"name": "submit_remediation"}},
+                    task_type="remediation",
                 )
                 if repository:
                     from .db import record_model_call

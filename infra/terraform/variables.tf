@@ -75,12 +75,12 @@ variable "worker_join_token" {
 }
 
 variable "database_profile" {
-  description = "Select the accepted EBS PostgreSQL fallback or conditional private RDS profile."
+  description = "Select the accepted EBS PostgreSQL fallback, single-AZ RDS, or optional Multi-AZ RDS profile."
   type        = string
   default     = "ebs_pgvector"
   validation {
-    condition     = contains(["ebs_pgvector", "rds_gp2"], var.database_profile)
-    error_message = "database_profile must be ebs_pgvector or rds_gp2."
+    condition     = contains(["ebs_pgvector", "rds_gp2", "rds_multi_az"], var.database_profile)
+    error_message = "database_profile must be ebs_pgvector, rds_gp2, or rds_multi_az."
   }
 }
 
@@ -99,6 +99,35 @@ variable "enable_optional_alb" {
 
 variable "alb_certificate_arn" {
   description = "Existing ACM certificate for the optional TLS listener."
+  type        = string
+  default     = ""
+}
+
+variable "enable_ha_profile" {
+  description = "Prepare three k3s servers across AZs and a TLS ALB. Disabled because it creates billable resources."
+  type        = bool
+  default     = false
+}
+
+variable "ha_instance_type" {
+  description = "Economical k3s server size for the optional three-node profile."
+  type        = string
+  default     = "t3.medium"
+  validation {
+    condition     = contains(["t3.medium", "t3.large"], var.ha_instance_type)
+    error_message = "ha_instance_type must be t3.medium or t3.large."
+  }
+}
+
+variable "ha_join_token" {
+  description = "Untracked k3s server token required only by the optional HA profile."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "ha_certificate_arn" {
+  description = "Existing us-east-1 ACM certificate required by the optional HA ALB."
   type        = string
   default     = ""
 }

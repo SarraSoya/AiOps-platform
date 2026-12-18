@@ -16,17 +16,23 @@ def main() -> int:
     parser.add_argument("--instance-id", required=True)
     parser.add_argument("--env-file", default=".env.aws")
     parser.add_argument("--timeout", type=int, default=120)
-    parser.add_argument("--command", action="append", required=True)
+    command_group = parser.add_mutually_exclusive_group(required=True)
+    command_group.add_argument("--command", action="append")
+    command_group.add_argument("--command-file", type=Path)
     args = parser.parse_args()
     load_aws_env_file(Path(args.env_file))
     client = boto3.client("ssm")
+    commands = args.command
+    if args.command_file is not None:
+        commands = [args.command_file.read_text(encoding="utf-8")]
     response = client.send_command(
         InstanceIds=[args.instance_id],
         DocumentName="AWS-RunShellScript",
-        Parameters={"commands": args.command},
+        Parameters={"commands": commands},
         TimeoutSeconds=args.timeout,
     )
     command_id = response["Command"]["CommandId"]
+    print(f"SSM command: {command_id}", flush=True)
     deadline = time.monotonic() + args.timeout + 30
     while time.monotonic() < deadline:
         time.sleep(2)

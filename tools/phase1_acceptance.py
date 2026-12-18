@@ -61,7 +61,9 @@ def main() -> int:
     status, body, response_headers = request(f"{base}/api/v1/query", method="POST", data=query, headers={"Content-Type": "application/json"})
     text = body.decode()
     assert status == 200 and "text/event-stream" in response_headers.get("Content-Type", "")
-    assert "event: token" in text and "event: citations" in text and "recovery.txt" in text
+    # Answer deltas remain provisional until the complete structured response,
+    # citations, and zero-cost metadata have all passed validation.
+    assert "event: provisional" in text and "event: citations" in text and "recovery.txt" in text
     blocks = [block.splitlines() for block in text.strip().split("\n\n")]
     done = next(
         json.loads(next(line[6:] for line in block if line.startswith("data: ")))

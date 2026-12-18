@@ -5,7 +5,8 @@
 - Operate only resources tagged `Project=AgentOps` and represented in this
   repository's Terraform state. Existing academic lab resources are read-only.
 - Keep the default `ebs_pgvector` profile unless a reviewed plan proves the
-  conditional RDS permissions and cost. ECR, worker, RDS, and ALB default off.
+  conditional RDS permissions and cost. ECR, worker, RDS, ALB, and the HA
+  profile default off.
 - Never start an AWS benchmark if projected cumulative spend is at or above
   $36. The approved planned maximum is $40, leaving $10 of the $50 budget.
 - External inference cost must remain exactly $0. Automated tests use `mock`;
@@ -33,12 +34,27 @@
    database, NAT, EKS, or unplanned optional feature is a stop condition.
 7. Apply only the reviewed saved plan. The normal application update uses the
    existing private S3 bundle and SSM bootstrap path.
-8. Confirm every deployment rollout. The application update runs mock-only
-   automated integration tests and a separate live two-agent acceptance job.
-   Run deployed RAG acceptance and verify that all three results report a
-   non-mock provider, an actual `:free` model, positive token counts, latency,
-   and exactly zero cost. Langfuse remains disabled unless free-tier
-   credentials have been explicitly provided.
+8. Confirm every deployment rollout. The application update first runs unit and
+   database integration tests with mock inference against a disposable Docker
+   PostgreSQL instance. It never gives tests the production `DATABASE_URL` and
+   never creates a live acceptance incident. Verify `/health/ready` and
+   `/health/inference`; an empty compatible-provider set is a valid controlled
+   unavailable state, not permission to use a paid or mock fallback.
+
+## Operational reset and embedding reindex
+
+1. Drain writers and confirm the incident and DLQ queues are empty.
+2. Create a versioned PostgreSQL backup and verify its SHA-256 by restoring it
+   into a temporary database.
+3. Run `tools/reset_test_operations.py` without `--apply`. Review every selected
+   incident/document and every unclassified item. The classifier selects only
+   explicit test title/key prefixes.
+4. Apply with the verified backup ID and checksum. Delete only the S3 object
+   keys listed in the report; bucket versioning makes those deletes recoverable.
+5. Run `tools/reindex_embeddings.py`. Record its rollback run ID, model name,
+   dimension, and updated counts.
+6. Verify zero incidents, experiments, verified memories, model calls, RAG
+   queries, and checkpoints; verify the production document remains available.
 
 ## Backup and restore
 
@@ -70,19 +86,27 @@ Approval binds the exact manifest hash. One experiment may run for at most five
 minutes. Baselines exclude the experiment and cooldown window. The in-cluster
 controller and independent host timer both remove expired lease markers.
 
-R0 is read-only, R1 is limited to one unhealthy controller-owned stateless pod,
-R2 pauses on a PostgreSQL-checkpointed interrupt for an exact unexpired approval,
-and R3 is forbidden. A missing or ambiguous evidence chain must end as
-`INCONCLUSIVE`; an uncertain action outcome must escalate without replay.
+The internal policy engine retains four implementation classes. In operator
+language they are read-only, bounded automatic, human approval required, and
+prohibited. Only one unhealthy controller-owned stateless pod is eligible for
+automatic recreation. Approval is bound server-side to one proposal, target,
+expiry, approver reference, and unique execution key. A missing or ambiguous
+evidence chain ends as `INCONCLUSIVE`; an uncertain action outcome escalates
+without replay.
 
 ## Known limitations
 
-- The budget profile is intentionally single-node and is not highly available.
+- The deployed budget profile is intentionally single-node at the infrastructure
+  layer. API and web replicas tolerate a pod failure, but not a node failure.
+- `enable_ha_profile` prepares a separate three-server k3s/ALB topology and
+  requires `database_profile=rds_multi_az`. It is untested in this Learner Lab,
+  disabled by default, and must not be applied without a reviewed cost/permission
+  plan and an application/data migration window.
 - Chaos Mesh custom resources are packaged but require an explicitly reviewed
   minimal installation before Kubernetes network experiments can run.
 - Langfuse is optional and currently disabled without user-supplied free-tier
   credentials. CloudWatch remains the operational source of truth.
 - Cost Explorer data can be delayed or estimated in Learner Lab, so the
   prospective ledger and later lab billing reconciliation are both required.
-- The RDS and ALB profiles are conditional and have not been authorized or
+- The RDS, ALB, and HA profiles are conditional and have not been authorized or
   applied. The EBS PostgreSQL profile is the supported fallback.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 from urllib.parse import quote
 
@@ -8,6 +9,7 @@ import httpx
 from .config import settings
 from .db import connect
 from .kube_executor import KubernetesPodRecreator
+from .model_gateway import runtime_gateway
 
 
 def _ready(pod: dict[str, Any]) -> bool:
@@ -107,7 +109,9 @@ def inference_status() -> dict[str, Any]:
         with connect() as connection:
             value = connection.execute(
                 "SELECT count(*) AS recorded_calls, "
-                "COALESCE(sum(reported_cost_usd), 0) AS external_cost_usd, "
+                "CASE WHEN count(*) FILTER (WHERE cost_status='unknown') > 0 THEN NULL "
+                "ELSE COALESCE(sum(reported_cost_usd), 0) END AS external_cost_usd, "
+                "count(*) FILTER (WHERE cost_status='unknown') AS unknown_cost_calls, "
                 "max(created_at) AS last_call_at FROM model_calls"
             ).fetchone()
         return {"available": True, **dict(value or {})}
@@ -154,9 +158,12 @@ def infrastructure_status() -> dict[str, Any]:
         "profile": "aws-single-node-k3s",
         "environment": "learner-lab",
         "region": settings.aws_region,
-        "external_inference_budget_usd": 0,
+        "external_inference_budget_usd": float(os.getenv("INFERENCE_EXTERNAL_BUDGET_USD", "0")),
         "cost_projection": cost_projection,
-        "inference": inference_status(),
+        "inference": {
+            **inference_status(),
+            "providers": runtime_gateway().status(),
+        },
         "postgres": postgres_status(),
         "kubernetes": kubernetes_status(),
         "managed_aws": managed,

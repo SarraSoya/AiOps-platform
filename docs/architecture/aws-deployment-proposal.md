@@ -61,6 +61,29 @@ before an actual runtime cap is approved.
 - Export a PostgreSQL backup before planned teardown; remove EBS after verification
   when the environment will be idle for an extended period.
 
+## Optional HA profile (not deployed)
+
+`enable_ha_profile=false` is the safe default. The optional configuration adds
+three k3s server nodes in distinct default-VPC subnets, encrypted gp3 roots, an
+operator-restricted TLS ALB, and requires `database_profile=rds_multi_az`.
+Nodes use standard CPU credits and the same eight-hour shutdown cap. Public IPs
+provide outbound bootstrap without a NAT Gateway; inbound traffic is limited to
+the ALB and intra-cluster security groups.
+
+At current us-east-1 public rates, three `t3.medium` nodes are $0.1254/hour.
+The ALB base charge is $0.0225/hour plus LCU usage, and public IPv4 is
+$0.005/address-hour. A `db.t4g.small` PostgreSQL Multi-AZ planning rate is about
+$0.065/hour before duplicated storage, backups, I/O, and CPU-credit overage.
+Allow roughly $0.25/hour plus storage/traffic for the isolated HA stack, or
+about $2 for an eight-hour lab session and roughly $183 for 730 continuously
+running hours before storage. Recalculate in AWS Pricing Calculator before any
+apply; the lab IAM currently denies the Pricing API and Bedrock catalog API.
+
+The HA resources prepare a separate cluster. The existing economical node and
+EBS volume remain protected until a reviewed data/application cutover succeeds;
+then the old node can be parked. The configuration has been syntax-validated,
+not permission-tested or applied.
+
 ## Failure and recovery boundaries
 
 - A single EC2 or k3s-node failure stops the whole platform. This is accepted for
@@ -80,5 +103,7 @@ before an actual runtime cap is approved.
 - AWS T3 instance characteristics and public pricing: https://aws.amazon.com/ec2/instance-types/t3/
 - AWS EBS gp3 pricing: https://aws.amazon.com/ebs/pricing/
 - AWS public IPv4 pricing: https://aws.amazon.com/vpc/pricing/
+- AWS Application Load Balancer pricing: https://aws.amazon.com/elasticloadbalancing/pricing/
+- AWS RDS for PostgreSQL pricing: https://aws.amazon.com/rds/postgresql/pricing/
 - AWS S3 pricing: https://aws.amazon.com/s3/pricing/
 - AWS burstable-instance credit modes: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-how-to.html

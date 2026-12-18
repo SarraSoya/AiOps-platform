@@ -31,6 +31,13 @@ Invalid or missing calls become inconclusive or a proposal that deterministic
 authorization rejects. No model tool has direct Kubernetes, SQL, shell, AWS, or
 network authority.
 
+The schemas are strict at the application boundary (`additionalProperties` is
+false, required fields and incident-scoped enums are explicit, and every
+argument is revalidated). The optional OpenAI-compatible provider-level
+`strict` flag is deliberately omitted because the OpenRouter free router can
+otherwise have no compatible tool-capable route. This does not relax local
+validation or deterministic authorization.
+
 Deterministic nodes own intake, triage, evidence scoring, risk classification,
 authorization, execution, verification, rollback, escalation, and memory
 publication. There is no LLM supervisor, recursive delegation, free-form agent

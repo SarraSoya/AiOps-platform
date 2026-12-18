@@ -11,6 +11,8 @@ RUN pip install --requirement requirements.txt
 COPY apps/backend/agentops ./agentops
 COPY apps/backend/migrations ./migrations
 COPY apps/backend/tests ./tests
+COPY tools/reindex_embeddings.py ./tools/reindex_embeddings.py
+COPY tools/reset_test_operations.py ./tools/reset_test_operations.py
 COPY config/benchmark-scenarios.json ./config/benchmark-scenarios.json
 USER agentops
 EXPOSE 8080 8081

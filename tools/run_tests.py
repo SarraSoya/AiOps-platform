@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "apps" / "backend"))
+
+# Repository tests must remain deterministic and must never download or invoke
+# an external inference dependency. Runtime deployments do not set this flag.
+os.environ.setdefault("AGENTOPS_AUTOMATED_TEST", "true")
 
 
 def main() -> int:

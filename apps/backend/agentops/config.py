@@ -29,7 +29,7 @@ class Settings:
     max_attempts: int = int(os.getenv("MAX_INGESTION_ATTEMPTS", "3"))
     upload_limit_bytes: int = int(os.getenv("UPLOAD_LIMIT_BYTES", str(25 * 1024 * 1024)))
     embedding_model: str = os.getenv(
-        "EMBEDDING_MODEL", "agentops-hash-embedding-v1"
+        "EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     )
     embedding_dimensions: int = int(os.getenv("EMBEDDING_DIMENSIONS", "384"))
     incident_queue_url: str = os.getenv("INCIDENT_QUEUE_URL", "")

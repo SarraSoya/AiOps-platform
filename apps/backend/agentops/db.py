@@ -218,8 +218,9 @@ def complete_job(job: dict[str, Any], text: str) -> int:
             )
             connection.execute(
                 """
-                INSERT INTO chunks (id, document_id, position, content, embedding, embedding_model)
-                VALUES (%s, %s, %s, %s, %s::vector, %s)
+                INSERT INTO chunks
+                    (id, document_id, position, content, embedding, embedding_model, embedding_version)
+                VALUES (%s, %s, %s, %s, %s::vector, %s, 2)
                 """,
                 (
                     chunk_id,
@@ -262,7 +263,7 @@ def fail_job(job: dict[str, Any], error: Exception) -> None:
 
 
 def retrieve(question: str, limit: int = 5) -> list[dict[str, Any]]:
-    vector = as_pgvector(embed(question, settings.embedding_dimensions))
+    vector = as_pgvector(embed(question, settings.embedding_dimensions, purpose="query"))
     with connect() as connection:
         return list(
             connection.execute(
@@ -273,10 +274,12 @@ def retrieve(question: str, limit: int = 5) -> list[dict[str, Any]]:
                     ) AS rank
                     FROM chunks
                     WHERE search_vector @@ websearch_to_tsquery('english', %s)
+                      AND embedding_model=%s AND embedding_version=2
                     LIMIT 20
                 ), semantic AS (
                     SELECT id, row_number() OVER (ORDER BY embedding <=> %s::vector) AS rank
                     FROM chunks
+                    WHERE embedding_model=%s AND embedding_version=2
                     ORDER BY embedding <=> %s::vector
                     LIMIT 20
                 ), fused AS (
@@ -293,7 +296,8 @@ def retrieve(question: str, limit: int = 5) -> list[dict[str, Any]]:
                 ORDER BY fused.score DESC
                 LIMIT %s
                 """,
-                (question, question, vector, vector, limit),
+                (question, question, settings.embedding_model, vector,
+                 settings.embedding_model, vector, limit),
             ).fetchall()
         )
 
@@ -336,8 +340,9 @@ def record_model_call(result: GatewayResult, related_id: str | None = None) -> N
                 (id, related_id, requested_mode, requested_model, actual_model,
                  provider, candidate_pool_hash, policy_revision, prompt_tokens,
                  completion_tokens, reported_cost_usd, latency_ms, retry_count, outcome,
-                 generation_id, time_to_first_token_ms)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, 'zero-cost-v2', %s, %s, %s, %s, %s, %s, %s, %s)
+                 generation_id, time_to_first_token_ms, cost_status,
+                 fallback_reason, task_type)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'provider-gateway-v1', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 result.request_id,
@@ -355,6 +360,9 @@ def record_model_call(result: GatewayResult, related_id: str | None = None) -> N
                 result.outcome,
                 result.generation_id,
                 result.time_to_first_token_ms,
+                result.cost_status,
+                result.fallback_reason,
+                result.task_type,
             ),
         )
 
@@ -385,7 +393,11 @@ def command_center_overview() -> dict[str, Any]:
               (SELECT count(*) FROM documents WHERE status='ready') AS ready_documents,
               (SELECT count(*) FROM chaos_experiments WHERE state IN ('SCHEDULED','INJECTING','ACTIVE','RECOVERING','VERIFYING') AND expires_at > now()) AS active_experiments,
               (SELECT count(*) FROM orchestration_jobs WHERE status IN ('pending','processing','awaiting_approval','retry')) AS active_agents,
-              (SELECT COALESCE(sum(reported_cost_usd), 0) FROM model_calls) AS external_cost_usd,
+              (SELECT CASE
+                   WHEN count(*) FILTER (WHERE cost_status='unknown') > 0 THEN NULL
+                   ELSE COALESCE(sum(reported_cost_usd), 0)
+               END FROM model_calls) AS external_cost_usd,
+              (SELECT count(*) FILTER (WHERE cost_status='unknown') FROM model_calls) AS unknown_cost_calls,
               (SELECT count(*) FROM verified_incident_memory) AS verified_memories
             """
         ).fetchone()
@@ -448,8 +460,14 @@ def incident_observatory(incident_id: str) -> dict[str, Any] | None:
             "FROM incident_evidence WHERE incident_id=%s ORDER BY collected_at", (incident_id,)
         ).fetchall())
         incident["proposals"] = list(connection.execute(
-            "SELECT id, action_hash, action_type, target, parameters, risk, status, created_at, updated_at "
-            "FROM action_proposals WHERE incident_id=%s ORDER BY created_at", (incident_id,)
+            "SELECT id, action_hash, action_type, target, parameters, risk, status, "
+            "(risk='R2') AS requires_approval, "
+            "CASE WHEN risk='R3' THEN 'The operation is prohibited by the safety policy.' "
+            "WHEN risk='R2' THEN 'The operation may be disruptive and requires an operator decision.' "
+            "WHEN risk='R1' THEN 'The operation is bounded, reversible, allowlisted, and supported by evidence.' "
+            "ELSE 'The operation is read-only.' END AS decision_reason, "
+            "created_at, updated_at FROM action_proposals "
+            "WHERE incident_id=%s ORDER BY created_at", (incident_id,)
         ).fetchall())
         incident["executions"] = list(connection.execute(
             "SELECT action_hash, outcome, result, rollback_result, execution_mode, started_at, completed_at "
@@ -492,7 +510,8 @@ def incident_observatory(incident_id: str) -> dict[str, Any] | None:
         ).fetchall())
         incident["model_calls"] = list(connection.execute(
             "SELECT requested_mode, actual_model, provider, prompt_tokens, completion_tokens, "
-            "latency_ms, retry_count, outcome, created_at FROM model_calls WHERE related_id=%s ORDER BY created_at",
+            "latency_ms, retry_count, outcome, cost_status, fallback_reason, task_type, created_at "
+            "FROM model_calls WHERE related_id=%s ORDER BY created_at",
             (incident_id,),
         ).fetchall())
     return incident
@@ -586,7 +605,12 @@ def get_incident(incident_id: str) -> dict[str, Any] | None:
         )
         incident["proposals"] = list(
             connection.execute(
-                "SELECT id, action_hash, action_type, target, parameters, risk, status, created_at "
+                "SELECT id, action_hash, action_type, target, parameters, risk, status, "
+                "(risk='R2') AS requires_approval, "
+                "CASE WHEN risk='R3' THEN 'The operation is prohibited by the safety policy.' "
+                "WHEN risk='R2' THEN 'The operation may be disruptive and requires an operator decision.' "
+                "WHEN risk='R1' THEN 'The operation is bounded, reversible, allowlisted, and supported by evidence.' "
+                "ELSE 'The operation is read-only.' END AS decision_reason, created_at "
                 "FROM action_proposals WHERE incident_id=%s ORDER BY created_at", (incident_id,)
             ).fetchall()
         )
@@ -603,14 +627,28 @@ def approve_action(
 ) -> dict[str, Any]:
     with connect() as connection:
         proposal = connection.execute(
-            "SELECT id, risk FROM action_proposals "
+            "SELECT id, risk, status FROM action_proposals "
             "WHERE incident_id=%s AND action_hash=%s FOR UPDATE",
             (incident_id, action_hash),
         ).fetchone()
         if proposal is None:
             raise ValueError("proposal and action hash do not match this incident")
         if proposal["risk"] != "R2":
-            raise ValueError("only R2 proposals use the approval endpoint")
+            raise ValueError("this solution does not require operator approval")
+        if proposal["status"] != "awaiting_approval":
+            raise ValueError("only a pending proposal can be approved or rejected")
+        execution = connection.execute(
+            "SELECT outcome FROM action_executions WHERE action_hash=%s FOR UPDATE",
+            (action_hash,),
+        ).fetchone()
+        if execution is not None:
+            raise ValueError("this solution has already been reserved or executed")
+        existing = connection.execute(
+            "SELECT approved, expires_at FROM approvals WHERE proposal_id=%s FOR UPDATE",
+            (proposal["id"],),
+        ).fetchone()
+        if existing is not None:
+            raise ValueError("a decision has already been recorded for this proposal")
         row = connection.execute(
             """
             INSERT INTO approvals
@@ -621,14 +659,40 @@ def approve_action(
             (proposal["id"], action_hash, approved, approver_reference[:200], expires_at),
         ).fetchone()
         connection.execute(
-            "UPDATE action_proposals SET status=%s, updated_at=now() WHERE id=%s",
+            "UPDATE action_proposals SET status=%s, updated_at=now() "
+            "WHERE id=%s AND status='awaiting_approval' RETURNING id",
             ("approved" if approved else "rejected", proposal["id"]),
-        )
+        ).fetchone()
+        if row is None:
+            raise ValueError("proposal state changed while the decision was being recorded")
         connection.execute(
-            "UPDATE orchestration_jobs SET status='pending', next_attempt_at=now(), "
-            "lease_owner=NULL, lease_expires_at=NULL, updated_at=now() WHERE incident_id=%s",
-            (incident_id,),
+            "INSERT INTO workflow_audit (incident_id, event_type, actor, action_hash, details) "
+            "VALUES (%s, 'operator-decision', %s, %s, %s::jsonb)",
+            (
+                incident_id,
+                approver_reference[:200],
+                action_hash,
+                __import__("json").dumps({"approved": approved, "expires_at": expires_at.isoformat()}),
+            ),
         )
+        if approved:
+            connection.execute(
+                "UPDATE orchestration_jobs SET status='pending', next_attempt_at=now(), "
+                "lease_owner=NULL, lease_expires_at=NULL, updated_at=now() "
+                "WHERE incident_id=%s AND status='awaiting_approval'",
+                (incident_id,),
+            )
+        else:
+            connection.execute(
+                "UPDATE orchestration_jobs SET status='completed', lease_owner=NULL, "
+                "lease_expires_at=NULL, updated_at=now() WHERE incident_id=%s "
+                "AND status='awaiting_approval'",
+                (incident_id,),
+            )
         assert row is not None
-        return row
+        return connection.execute(
+            "SELECT action_hash, approved, approver_reference, expires_at, created_at "
+            "FROM approvals WHERE proposal_id=%s",
+            (proposal["id"],),
+        ).fetchone()
 

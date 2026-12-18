@@ -7,11 +7,17 @@ flowchart LR
   incidentQueue --> intake["Transactional intake"]
   intake --> postgres["PostgreSQL and pgvector"]
   postgres --> langGraph["Deterministic LangGraph orchestrator"]
+  providerGateway["Capability-aware provider gateway"] --> groq["Groq free tier"]
+  providerGateway --> openRouter["OpenRouter exact-zero models"]
+  providerGateway --> localModel["Optional local OpenAI-compatible model"]
+  providerGateway -. "paid, disabled" .-> bedrock["Amazon Bedrock"]
+  investigation --> providerGateway
+  remediation --> providerGateway
   langGraph --> investigation["Investigation agent"]
   investigation --> typedTools["Typed read-only tools"]
   investigation --> memory["Verified incident memory"]
   investigation --> remediation["Remediation agent"]
-  remediation --> policy["Deterministic R0 to R3 policy"]
+  remediation --> policy["Deterministic authorization policy"]
   policy --> approval["Human approval interrupt"]
   policy --> executor["Bounded Kubernetes executor"]
   approval --> executor
@@ -52,3 +58,9 @@ LangGraph checkpoints store resumable execution position. PostgreSQL domain
 tables store the authoritative incident, evidence, proposal, approval, action,
 verification, memory, and audit facts. A checkpoint can be replayed; an audited
 side effect cannot be repeated because its action key is unique.
+
+Provider selection is independent from graph control flow. The gateway filters
+by task capabilities and zero-cost policy, excludes open circuits and exhausted
+quotas, records the selected provider/model and fallback reason, and returns a
+controlled unavailable result when no candidate remains. Secrets are read from
+server-side environment/Secret objects and are rejected in request payloads.

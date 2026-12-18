@@ -70,13 +70,16 @@ class GatewayResult:
     candidate_pool_hash: str | None
     prompt_tokens: int
     completion_tokens: int
-    reported_cost_usd: Decimal
+    reported_cost_usd: Decimal | None
     latency_ms: int
     retry_count: int
     outcome: str = "completed"
     generation_id: str | None = None
     time_to_first_token_ms: int | None = None
     tool_calls: tuple[ToolCall, ...] = ()
+    cost_status: str = "known_zero"
+    fallback_reason: str | None = None
+    task_type: str = "general"
 
 
 class ZeroCostLedger:
@@ -413,6 +416,7 @@ class ModelGateway:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: dict[str, Any] | str | None = None,
         response_format: dict[str, Any] | None = None,
+        task_type: str = "general",
     ) -> GatewayResult:
         if not prompt or len(prompt) > 32_000:
             raise PolicyViolation("prompt size is outside the bounded gateway contract")
@@ -510,6 +514,7 @@ class ModelGateway:
         max_output_tokens: int = 768,
         messages: list[dict[str, Any]] | None = None,
         response_format: dict[str, Any] | None = None,
+        task_type: str = "rag",
     ) -> GatewayResult:
         if mode == "mock":
             raise PolicyViolation("runtime streaming never permits mock inference")
@@ -625,20 +630,22 @@ class ModelGateway:
         ) from last_error
 
 
-_runtime_gateway: ModelGateway | None = None
+_runtime_gateway: Any | None = None
 _runtime_gateway_lock = threading.Lock()
 
 
-def runtime_gateway() -> ModelGateway:
-    """Return the shared production gateway; it never falls back to mock."""
+def runtime_gateway() -> Any:
+    """Return the shared provider-neutral production gateway."""
 
     global _runtime_gateway
-    mode = os.getenv("INFERENCE_MODE", "free")
-    if mode != "free":
+    mode = os.getenv("INFERENCE_MODE", "gateway")
+    if mode not in {"free", "gateway"}:
         raise PolicyViolation(
-            "runtime INFERENCE_MODE must be 'free'; mock is test-only and paid routes are forbidden"
+            "runtime INFERENCE_MODE must be 'free' or 'gateway'; mock is test-only and paid routes are forbidden"
         )
     with _runtime_gateway_lock:
         if _runtime_gateway is None:
-            _runtime_gateway = ModelGateway.from_environment()
+            from .provider_gateway import ProviderNeutralGateway
+
+            _runtime_gateway = ProviderNeutralGateway.from_environment()
         return _runtime_gateway
