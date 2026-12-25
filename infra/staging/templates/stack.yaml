@@ -1,0 +1,14 @@
+{{- $image := required "backend digest required" .Values.image }}
+{{- if not (regexMatch "^[0-9]{12}\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/agentops-staging/backend@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail "use the immutable staging ECR digest" }}
+{{- end }}
+{{- range $file, $_ := .Files.Glob "manifests/*.yaml" }}
+{{- range $doc := regexSplit "(?m)^---[ ]*\r?$" ($.Files.Get $file) -1 }}
+{{- $obj := fromYaml $doc }}
+{{- if hasKey $obj "Error" }}{{ fail (index $obj "Error") }}{{ end }}
+{{- if and $obj.kind (ne $obj.kind "Secret") (ne $obj.kind "Namespace") }}
+---
+{{ $doc | replace "__BACKEND_IMAGE__" $image | replace "AGENTOPS_ENVIRONMENT: \"kind\"" "AGENTOPS_ENVIRONMENT: \"staging\"" }}
+{{- end }}
+{{- end }}
+{{- end }}

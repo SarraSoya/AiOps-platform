@@ -1,0 +1,30 @@
+name: EKS staging review
+on:
+  push:
+    branches: [feature/eks-staging-gate-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@v3
+      - run: |
+          terraform -chdir=infra/staging init -backend=false
+          terraform -chdir=infra/staging validate
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - run: |
+          mkdir infra/staging/manifests
+          cp deploy/kubernetes/gate2-*.yaml deploy/observability/*.yaml infra/staging/manifests/
+          image="111111111111.dkr.ecr.us-east-1.amazonaws.com/agentops-staging/backend@sha256:$(printf '%064d' 0)"
+          helm lint infra/staging --set-string image="$image",bucket=validation,queue=https://example.invalid
+          helm template staging infra/staging --set-string image="$image",bucket=validation,queue=https://example.invalid > "$RUNNER_TEMP/rendered.yaml"
+          python -m pip install PyYAML
+          python tools/staging_capacity.py "$RUNNER_TEMP/rendered.yaml"
