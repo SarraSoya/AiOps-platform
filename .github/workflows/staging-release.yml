@@ -1,4 +1,4 @@
-name: Prepare lab release
+name: Legacy staging package (superseded by primary EKS)
 on: workflow_dispatch
 permissions:
   contents: read

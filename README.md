@@ -6,11 +6,19 @@ in [`docs/architecture`](docs/architecture/README.md).
 
 ## Current phase
 
+**Primary deployment target: Amazon EKS**, with private API access and workers
+across two zones. See [ADR-030](docs/architecture/adrs/ADR-030-eks-primary-migration.md)
+and the [migration runbook](docs/operations/eks-primary-migration.md).
+The existing k3s system is still live and retained for rollback; EKS has not yet
+passed deployment or migration acceptance. Use `infra/eks` and
+`deploy/helm/agentops` for new deployment work. Do not apply the superseded
+`infra/staging/lab.plan` or destroy the old k3s state.
+
 The platform now includes a provider-neutral inference gateway, durable
 provider health/quota state, semantic multilingual embeddings, hardened
 approval binding, two API/web replicas, probes, namespace-scoped RBAC, and a
-production-data-safe reset/reindex workflow. The economical AWS profile remains
-the deployed default; the three-node/Multi-AZ HA profile is configuration-only
+production-data-safe reset/reindex workflow. The economical k3s profile remains
+the live source during migration; the older three-node/Multi-AZ HA profile is configuration-only
 and disabled by default. See the
 [reliability implementation report](docs/implementation/reliability-ha-multiprovider-report.md).
 

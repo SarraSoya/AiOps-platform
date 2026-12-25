@@ -1,0 +1,54 @@
+name: Package primary EKS release
+on: workflow_dispatch
+permissions:
+  contents: read
+  packages: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    environment: primary
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: backend
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          push: true
+          tags: ghcr.io/sarrasoya/aiops-platform:${{ github.sha }}
+      - uses: docker/build-push-action@v6
+        id: frontend
+        with:
+          context: apps/web
+          file: apps/web/Dockerfile
+          push: true
+          tags: ghcr.io/sarrasoya/aiops-platform-web:${{ github.sha }}
+      - uses: azure/setup-helm@v4
+        with: {version: v3.17.3}
+      - name: Package manifests and immutable image references
+        env:
+          BACKEND_DIGEST: ${{ steps.backend.outputs.digest }}
+          WEB_DIGEST: ${{ steps.frontend.outputs.digest }}
+        run: |
+          pip install PyYAML
+          python tools/prepare_eks_chart.py
+          mkdir -p release
+          helm package deploy/helm/agentops --destination release
+          helm repo add cnpg https://cloudnative-pg.github.io/charts
+          helm pull cnpg/cloudnative-pg --version 0.30.0 --destination release
+          printf 'image: ghcr.io/sarrasoya/aiops-platform@%s\nwebImage: ghcr.io/sarrasoya/aiops-platform-web@%s\n' "$BACKEND_DIGEST" "$WEB_DIGEST" > release/images.yaml
+          git rev-parse HEAD > release/commit.txt
+          sha256sum release/* > release-checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: primary-release
+          path: |
+            release/
+            release-checksums.txt

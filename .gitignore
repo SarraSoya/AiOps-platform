@@ -48,3 +48,5 @@ infra/staging/*.plan
 infra/staging/*.tfstate*
 infra/staging/*.tfvars*
 infra/staging/manifests/
+infra/eks/*.plan
+deploy/helm/agentops/manifests/

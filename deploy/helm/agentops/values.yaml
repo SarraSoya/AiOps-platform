@@ -1,0 +1,33 @@
+applications: false
+activateConsumers: false
+maintenanceMode: true
+# Primary EKS replica overrides; shared k3s source manifests are unchanged.
+replicas:
+  rag-api: 2
+  ingestion-worker: 2
+  agentops-api: 2
+  incident-intake: 2
+  agentops-orchestrator: 2
+  otel-gateway: 2
+  rag-web: 2
+  s3-broker: 2
+
+image: ""
+webImage: ""
+broker:
+  bucket: ""
+  queueUrl: ""
+stateful:
+  enabled: true
+  storageClass: agentops-gp3
+  volumes:
+    prometheus: 20Gi
+    alertmanager: 2Gi
+    grafana: 5Gi
+    loki: 20Gi
+    tempo: 20Gi
+postgres:
+  enabled: false
+  image: ""
+  instances: 2
+  storage: 20Gi

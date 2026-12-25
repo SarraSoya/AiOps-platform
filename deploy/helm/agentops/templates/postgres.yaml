@@ -1,0 +1,37 @@
+{{- if .Values.postgres.enabled }}
+{{- if not (regexMatch "@sha256:[a-f0-9]{64}$" .Values.postgres.image) }}
+{{- fail "postgres.image must be a verified CloudNativePG-compatible pgvector image digest" }}
+{{- end }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: agentops-postgres
+  namespace: target-app
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  instances: {{ .Values.postgres.instances }}
+  imageName: {{ .Values.postgres.image | quote }}
+  enableSuperuserAccess: false
+  storage:
+    size: {{ .Values.postgres.storage }}
+    storageClass: {{ .Values.stateful.storageClass }}
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {cpu: "2", memory: 4Gi}
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: topology.kubernetes.io/zone
+  postgresql:
+    parameters:
+      max_connections: "150"
+  bootstrap:
+    initdb:
+      database: agentops
+      owner: agentops
+      secret:
+        name: agentops-postgres-owner
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector
+        - CREATE EXTENSION IF NOT EXISTS pgcrypto
+{{- end }}

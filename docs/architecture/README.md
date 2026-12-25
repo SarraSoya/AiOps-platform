@@ -33,6 +33,7 @@ This directory contains the architectural foundation for AgentOps.
 | [ADR-027](adrs/ADR-027-langgraph-controlled-multi-agent.md) | Controlled LangGraph multi-agent orchestration | Accepted; real tool calls added 2026-12-01 |
 | [ADR-028](adrs/ADR-028-langfuse-decision-provenance.md) | Langfuse decision provenance | Accepted |
 | [ADR-029](adrs/ADR-029-command-center-read-models.md) | Command-center read models and operator chaos flow | Accepted |
+| [ADR-030](adrs/ADR-030-eks-primary-migration.md) | EKS primary deployment and write-fenced migration | Accepted; runtime acceptance pending |
 
 The frozen MVP is defined in [MVP scope](mvp-scope.md). Delivery order and
 phase exit gates are defined in the [implementation plan](implementation-plan.md).

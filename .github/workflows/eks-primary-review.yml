@@ -1,0 +1,31 @@
+name: Primary EKS review
+on:
+  push:
+    branches: [feature/eks-staging-gate-validation]
+  pull_request:
+permissions: {contents: read}
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: azure/setup-helm@v4
+        with: {version: v3.17.3}
+      - run: |
+          terraform -chdir=infra/eks init -backend=false
+          terraform -chdir=infra/eks validate
+          terraform -chdir=infra/eks fmt -check
+          bash -n infra/eks/lab-plan.sh
+          pip install PyYAML
+          python tools/prepare_eks_chart.py
+          helm lint deploy/helm/agentops
+          image="ghcr.io/sarrasoya/aiops-platform@sha256:$(printf '%064d' 0)"
+          web="ghcr.io/sarrasoya/aiops-platform-web@sha256:$(printf '%064d' 0)"
+          helm template agentops deploy/helm/agentops --set applications=true,activateConsumers=true --set-string image="$image",webImage="$web",broker.bucket=review-only,broker.queueUrl=https://sqs.us-east-1.amazonaws.com/111111111111/review > "$RUNNER_TEMP/primary.yaml"
+          python tools/validate_eks_render.py "$RUNNER_TEMP/primary.yaml"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: primary-manifest-review
+          path: ${{ runner.temp }}/primary.yaml

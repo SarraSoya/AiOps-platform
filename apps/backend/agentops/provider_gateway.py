@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import copy
 import logging
 import os
 import random
@@ -289,7 +290,12 @@ class OpenAICompatibleProvider:
             payload["tools"] = request.tools
             payload["tool_choice"] = request.tool_choice or "auto"
         if request.response_format:
-            payload["response_format"] = request.response_format
+            payload["response_format"] = copy.deepcopy(request.response_format)
+            if self.name == "groq" and (payload["response_format"].get("json_schema") or {}).get("name") == "grounded_answer":
+                # Only the RAG contract has a matching local uniqueness check.
+                # Preserve arbitrary caller schemas rather than weaken them.
+                citation_schema = payload["response_format"]["json_schema"]["schema"]["properties"]["citation_ids"]
+                citation_schema.pop("uniqueItems", None)
         return payload
 
     @staticmethod

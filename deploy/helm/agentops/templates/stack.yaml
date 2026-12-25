@@ -1,0 +1,70 @@
+{{- $image := default "" .Values.image }}
+{{- if .Values.applications }}
+{{- if not (regexMatch "^ghcr.io/sarrasoya/aiops-platform-web@sha256:[a-f0-9]{64}$" .Values.webImage) }}
+{{- fail "use an immutable primary frontend digest" }}
+{{- end }}
+{{- if not (regexMatch "^(ghcr.io/sarrasoya/aiops-platform|[0-9]{12}\\.dkr\\.ecr\\.us-east-1\\.amazonaws\\.com/agentops-primary/backend)@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail "use an immutable staging digest" }}
+{{- end }}
+{{- end }}
+{{- range $file, $_ := .Files.Glob "manifests/*.yaml" }}
+{{- if or $.Values.applications (not (hasPrefix "manifests/gate2-" $file)) }}
+{{- range $doc := regexSplit "(?m)^---[ ]*\r?$" ($.Files.Get $file) -1 }}
+{{- $obj := fromYaml $doc }}
+{{- if hasKey $obj "Error" }}{{ fail (index $obj "Error") }}{{ end }}
+{{- if and $obj.kind (ne $obj.kind "Secret") (ne $obj.kind "Namespace") }}
+{{- if and $.Values.stateful.enabled (eq $obj.kind "Deployment") (hasKey $.Values.stateful.volumes $obj.metadata.name) }}
+{{- $_ := set $obj.spec "strategy" (dict "type" "Recreate") }}
+{{- range $volume := $obj.spec.template.spec.volumes }}
+{{- if eq $volume.name "data" }}
+{{- $_ := unset $volume "emptyDir" }}
+{{- $_ := set $volume "persistentVolumeClaim" (dict "claimName" (printf "%s-data" $obj.metadata.name)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (eq $obj.kind "Deployment") (hasKey $.Values.replicas $obj.metadata.name) }}
+{{- $_ := set $obj.spec "replicas" (index $.Values.replicas $obj.metadata.name) }}
+{{- if and (not $.Values.activateConsumers) (has $obj.metadata.name (list "incident-intake" "ingestion-worker" "agentops-orchestrator")) }}
+{{- $_ := set $obj.spec "replicas" 0 }}
+{{- end }}
+{{- $_ := set $obj.spec.template.spec "affinity" (dict "podAntiAffinity" (dict "preferredDuringSchedulingIgnoredDuringExecution" (list (dict "weight" 100 "podAffinityTerm" (dict "topologyKey" "kubernetes.io/hostname" "labelSelector" $obj.spec.selector))))) }}
+{{- $_ := set $obj.spec "strategy" (dict "type" "RollingUpdate" "rollingUpdate" (dict "maxUnavailable" 0 "maxSurge" 1)) }}
+{{- $_ := set $obj.spec.template.spec "topologySpreadConstraints" (list (dict "maxSkew" 1 "topologyKey" "topology.kubernetes.io/zone" "whenUnsatisfiable" "ScheduleAnyway" "labelSelector" $obj.spec.selector) (dict "maxSkew" 1 "topologyKey" "kubernetes.io/hostname" "whenUnsatisfiable" "ScheduleAnyway" "labelSelector" $obj.spec.selector)) }}
+{{- end }}
+{{- if and (eq $obj.kind "ConfigMap") (hasKey $obj "data") (hasKey $obj.data "AGENTOPS_ENVIRONMENT") }}
+{{- $_ := set $obj.data "AGENTOPS_ENVIRONMENT" "primary" }}
+{{- $_ := set $obj.data "GROQ_ENABLED" "true" }}
+{{- $_ := set $obj.data "MAINTENANCE_MODE" (toString $.Values.maintenanceMode) }}
+{{- end }}
+{{- if and (eq $obj.kind "Deployment") (hasPrefix "manifests/gate2-" $file) (not (has $obj.metadata.name (list "rag-web" "s3-broker"))) }}
+{{- range $container := $obj.spec.template.spec.containers }}
+{{- if $container.envFrom }}
+{{- $_ := set $container "envFrom" (append $container.envFrom (dict "secretRef" (dict "name" "inference-provider"))) }}
+{{- end }}
+{{- if and (not $container.readinessProbe) (has $obj.metadata.name (list "incident-intake" "ingestion-worker" "agentops-orchestrator")) }}
+{{- $_ := set $container "readinessProbe" (dict "httpGet" (dict "path" "/metrics" "port" "metrics") "periodSeconds" 5) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (eq $obj.kind "PodDisruptionBudget") (eq $obj.metadata.name "ingestion-worker") }}
+{{- $_ := unset $obj.spec "maxUnavailable" }}
+{{- $_ := set $obj.spec "minAvailable" 1 }}
+{{- end }}
+---
+{{ toYaml $obj | replace "__BACKEND_IMAGE__" $image | replace "__WEB_IMAGE__" $.Values.webImage }}
+{{- if and (eq $obj.kind "Deployment") (hasKey $.Values.replicas $obj.metadata.name) (not (has $obj.metadata.name (list "rag-api" "ingestion-worker"))) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $obj.metadata.name }}
+  namespace: {{ $obj.metadata.namespace }}
+spec:
+  minAvailable: 1
+  selector:
+{{ toYaml $obj.spec.selector | indent 4 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

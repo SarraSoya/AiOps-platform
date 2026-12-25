@@ -76,3 +76,14 @@ class GroqGatewayTests(unittest.TestCase):
         gateway._record_success(provider, 10, httpx.Headers({"x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "1m30s"}))
         self.assertNotIn(provider, gateway._candidates(InferenceRequest("hi")))
         self.assertIsNotNone(gateway.state_store.get("groq").quota_reset_at)
+
+    def test_groq_schema_translation_preserves_original(self):
+        from agentops.grounding import grounded_response_format, parse_structured_grounded_answer, GroundingError
+        chunks = [{"id": "probe"}]
+        schema = grounded_response_format(chunks)
+        provider = self.gateway().providers[0]
+        payload = provider.payload(InferenceRequest("hi", response_format=schema), "openai/gpt-oss-20b", stream=False)
+        self.assertNotIn("uniqueItems", payload["response_format"]["json_schema"]["schema"]["properties"]["citation_ids"])
+        self.assertTrue(schema["json_schema"]["schema"]["properties"]["citation_ids"]["uniqueItems"])
+        with self.assertRaises(GroundingError):
+            parse_structured_grounded_answer('{"answer":"Two replicas [chunk:probe].","citation_ids":["probe","probe"]}', chunks)

@@ -1,0 +1,9 @@
+.git/
+.terraform/
+*.tfstate*
+*.plan
+*.tfvars*
+.env*
+*.pem
+*.key
+artifacts/

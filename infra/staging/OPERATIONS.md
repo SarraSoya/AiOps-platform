@@ -1,5 +1,9 @@
 # Learner Lab, us-east-1
 
+SUPERSEDED by [primary EKS](../eks/README.md). Do not apply the saved staging
+plan. The eight-hour teardown procedure below is historical and does not apply
+to primary EKS. Keep this root separate from both primary and k3s Terraform state.
+
 Use the existing lab session in AWS CloudShell to run bash lab-plan.sh from infra/staging. The plan is for review only. LabRole on EC2 can inventory the environment, but its PassRole simulation failed. Never transfer the lab session to that instance. Review the caller, eight additions, cost and expiry before requesting approval. Preserve state in a private durable location for teardown.
 
 The shared instance profile has observer access only. The installer is the existing voclabs role. Its EKS access association grants cluster administration inside the disposable staging cluster. Use the installer for initial installation over a private connection. A local shell on the EC2 host using LabRole cannot install cluster-scoped resources. The Kubernetes API accepts traffic from the existing administration security group on 443. Verify group membership before applying.
