@@ -1,46 +1,32 @@
-name: Approved staging release
+name: Prepare lab release
 on: workflow_dispatch
 permissions:
   contents: read
-  id-token: write
-concurrency: agentops-staging-release
+  packages: write
 jobs:
   publish:
-    if: github.ref == 'refs/heads/feature/eks-staging-gate-validation'
-    environment: staging
     runs-on: ubuntu-latest
+    environment: staging
     timeout-minutes: 25
-    env:
-      ADMIN_ID: ${{ vars.STAGING_ADMIN_INSTANCE }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: docker/login-action@v3
         with:
-          role-to-assume: ${{ vars.STAGING_PUBLISH_ROLE }}
-          aws-region: us-east-1
-          allowed-account-ids: ${{ vars.STAGING_ACCOUNT }}
-      - uses: aws-actions/amazon-ecr-login@v2
-        id: login
-      - name: Publish and request the staging-only SSM document
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: backend
+        with:
+          context: .
+          file: apps/backend/Dockerfile
+          push: true
+          tags: ghcr.io/sarrasoya/aiops-platform:${{ github.sha }}
+      - name: Record immutable image for SSM operator
         env:
-          REGISTRY: ${{ steps.login.outputs.registry }}
+          DIGEST: ${{ steps.backend.outputs.digest }}
         run: |
-          set -euo pipefail
-          repo=agentops-staging/backend
-          image="$REGISTRY/$repo:$GITHUB_SHA"
-          docker build -f apps/backend/Dockerfile -t "$image" .
-          docker push "$image"
-          digest=$(aws ecr describe-images --repository-name "$repo" --image-ids imageTag="$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          id=$(aws ssm send-command --document-name AgentOpsStagingRelease --instance-ids "$ADMIN_ID" --parameters "Digest=$digest" --query Command.CommandId --output text)
-          for attempt in {1..90}; do
-            state=$(aws ssm list-command-invocations --command-id "$id" --instance-id "$ADMIN_ID" --query 'CommandInvocations[0].Status' --output text)
-            case "$state" in
-              Success) exit 0 ;;
-              Pending|InProgress|Delayed|None) sleep 10 ;;
-              *) exit 1 ;;
-            esac
-          done
-          exit 1
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "ghcr.io/sarrasoya/aiops-platform@$DIGEST" >> "$GITHUB_STEP_SUMMARY"

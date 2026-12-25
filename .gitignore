@@ -43,3 +43,8 @@ kubeconfig*
 .vscode/
 .DS_Store
 Thumbs.db
+.terraform/
+infra/staging/*.plan
+infra/staging/*.tfstate*
+infra/staging/*.tfvars*
+infra/staging/manifests/

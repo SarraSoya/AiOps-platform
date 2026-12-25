@@ -4,6 +4,8 @@
 *.tfvars*
 *.tfstate*
 *.plan
+*.plan.*
+lab.txt
 *.txt
 *.sh
 *.md

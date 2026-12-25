@@ -11,27 +11,13 @@ for ns in target-app agentops observability; do
 done
 kubectl label namespace target-app agentops.io/monitoring=enabled --overwrite
 kubectl label namespace agentops agentops.io/control-plane=true --overwrite
-password() { openssl rand -hex 32; }
-secret() {
-  kubectl -n "$1" create secret generic "$2" --from-env-file=/dev/stdin
-}
-# Never rotate individual copies during an upgrade.
-for pair in target-app/staging-db target-app/rag-runtime agentops/agentops-runtime observability/alertmanager-webhook observability/grafana-admin; do
-  existing=$(kubectl -n "${pair%/*}" get secret "${pair#*/}" --ignore-not-found -o name)
-  [[ -z "$existing" ]] || { echo "Existing secret $pair. Review before resuming bootstrap." >&2; exit 1; }
-done
-db=$(password)
-hook=$(password)
-url="postgresql://agentops:$db@postgres.target-app.svc:5432/agentops"
-echo "password=$db" | secret target-app staging-db
-echo "DATABASE_URL=$url" | secret target-app rag-runtime
-{
-  echo "DATABASE_URL=$url"
-  echo "ALERTMANAGER_WEBHOOK_TOKEN=$hook"
-  echo "TRUSTED_GATEWAY_TOKEN=$(password)"
-} | secret agentops agentops-runtime
-echo "token=$hook" | secret observability alertmanager-webhook
-{
-  echo username=admin
-  echo "password=$(password)"
-} | secret observability grafana-admin
+if [[ "${APPLICATIONS:-false}" == false ]]; then
+  for name in alertmanager-webhook grafana-admin; do
+    [[ -z "$(kubectl -n observability get secret "$name" --ignore-not-found -o name)" ]] || exit 1
+  done
+  openssl rand -hex 32 | sed 's/^/token=/' | kubectl -n observability create secret generic alertmanager-webhook --from-env-file=/dev/stdin
+  { echo username=admin; openssl rand -hex 32 | sed 's/^/password=/'; } | kubectl -n observability create secret generic grafana-admin --from-env-file=/dev/stdin
+  exit 0
+fi
+echo "Application bootstrap requires a verified private database and broker. Refusing to generate disconnected credentials." >&2
+exit 1

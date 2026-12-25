@@ -24,7 +24,9 @@ jobs:
           mkdir infra/staging/manifests
           cp deploy/kubernetes/gate2-*.yaml deploy/observability/*.yaml infra/staging/manifests/
           image="111111111111.dkr.ecr.us-east-1.amazonaws.com/agentops-staging/backend@sha256:$(printf '%064d' 0)"
-          helm lint infra/staging --set-string image="$image",bucket=validation,queue=https://example.invalid
-          helm template staging infra/staging --set-string image="$image",bucket=validation,queue=https://example.invalid > "$RUNNER_TEMP/rendered.yaml"
+          helm lint infra/staging
+          helm template staging infra/staging > "$RUNNER_TEMP/rendered.yaml"
+          helm template staging infra/staging --set applications=true --set-string image="$image" > "$RUNNER_TEMP/apps.yaml"
+          if grep -Eq 'kind: (StatefulSet|PersistentVolumeClaim|StorageClass)|__BACKEND_IMAGE__' "$RUNNER_TEMP/rendered.yaml"; then exit 1; fi
           python -m pip install PyYAML
           python tools/staging_capacity.py "$RUNNER_TEMP/rendered.yaml"

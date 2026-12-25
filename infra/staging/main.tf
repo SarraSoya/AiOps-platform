@@ -8,9 +8,29 @@ terraform {
   }
 }
 
-variable "region" { type = string }
+variable "region" {
+  type    = string
+  default = "us-east-1"
+  validation {
+    condition     = var.region == "us-east-1"
+    error_message = "Learner Lab staging is restricted to us-east-1."
+  }
+}
 variable "account_id" { type = string }
-variable "worker_subnets" { type = set(string) }
+data "aws_caller_identity" "current" {}
+check "passrole_identity" {
+  assert {
+    condition     = startswith(data.aws_caller_identity.current.arn, "arn:aws:sts::${var.account_id}:assumed-role/voclabs/")
+    error_message = "Inventory only. EC2 lacks PassRole. Re-plan in the Learner Lab CloudShell as voclabs before approval."
+  }
+}
+variable "worker_subnets" {
+  type = set(string)
+  validation {
+    condition     = length(var.worker_subnets) == 2
+    error_message = "Exactly two subnets required."
+  }
+}
 variable "admin_sg" { type = string }
 variable "admin_role" { type = string }
 variable "kubernetes_version" { type = string }
@@ -25,7 +45,22 @@ provider "aws" {
   }
 }
 
+variable "enable_ecr" {
+  type    = bool
+  default = false
+}
+
+data "aws_subnet" "worker" {
+  for_each = var.worker_subnets
+  id       = each.key
+}
+
+data "aws_security_group" "admin" {
+  id = var.admin_sg
+}
+
 resource "aws_ecr_repository" "backend" {
+  count                = var.enable_ecr ? 1 : 0
   name                 = "agentops-staging/backend"
   image_tag_mutability = "IMMUTABLE"
   image_scanning_configuration {
@@ -33,7 +68,20 @@ resource "aws_ecr_repository" "backend" {
   }
 }
 
+resource "aws_cloudwatch_log_group" "control" {
+  name              = "/aws/eks/agentops-staging/cluster"
+  retention_in_days = 1
+}
+
 resource "aws_eks_cluster" "staging" {
+  lifecycle {
+    precondition {
+      condition = length(distinct([for s in data.aws_subnet.worker : s.availability_zone])) == 2 && alltrue([
+        for s in data.aws_subnet.worker : s.vpc_id == data.aws_security_group.admin.vpc_id && s.map_public_ip_on_launch && s.available_ip_address_count >= 16
+      ])
+      error_message = "Two zones in the administration VPC with public IP assignment and spare addresses are required."
+    }
+  }
   depends_on = [aws_cloudwatch_log_group.control]
   name     = "agentops-staging"
   role_arn = var.cluster_role_arn
@@ -62,6 +110,20 @@ resource "aws_eks_access_entry" "admin" {
   cluster_name      = aws_eks_cluster.staging.name
   principal_arn     = var.admin_role
   kubernetes_groups = ["agentops-staging-operators"]
+}
+
+resource "aws_eks_access_entry" "installer" {
+  cluster_name  = aws_eks_cluster.staging.name
+  principal_arn = "arn:aws:iam::${var.account_id}:role/voclabs"
+}
+
+resource "aws_eks_access_policy_association" "bootstrap" {
+  cluster_name  = aws_eks_cluster.staging.name
+  principal_arn = aws_eks_access_entry.installer.principal_arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+  access_scope {
+    type = "cluster"
+  }
 }
 
 resource "aws_eks_node_group" "staging" {
