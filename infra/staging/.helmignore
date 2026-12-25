@@ -1,0 +1,9 @@
+.terraform/
+.terraform.lock.hcl
+*.tf
+*.tfvars*
+*.tfstate*
+*.plan
+*.txt
+*.sh
+*.md

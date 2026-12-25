@@ -51,3 +51,29 @@ resource "aws_eks_pod_identity_association" "broker" {
 output "bucket" { value = aws_s3_bucket.documents.id }
 output "queue" { value = aws_sqs_queue.events.url }
 output "repository" { value = aws_ecr_repository.backend.repository_url }
+
+resource "aws_ssm_document" "release" {
+  name          = "AgentOpsStagingRelease"
+  document_type = "Command"
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Upgrade only the preinstalled staging release by immutable digest"
+    parameters = {
+      Digest = { type = "String", allowedPattern = "^sha256:[0-9a-f]{64}$", interpolationType = "ENV_VAR" }
+    }
+    mainSteps = [{
+      name   = "upgrade"
+      action = "aws:runShellScript"
+      inputs = {
+        timeoutSeconds = "600"
+        runCommand = [
+          "set -eu",
+          "export KUBECONFIG=/etc/agentops/staging.kubeconfig",
+          "test -r /etc/agentops/staging.kubeconfig",
+          "test \"$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')\" = '${aws_eks_cluster.staging.endpoint}'",
+          "exec /usr/local/bin/helm upgrade staging /opt/agentops/chart -n agentops --reuse-values --set-string image=${aws_ecr_repository.backend.repository_url}@\"$SSM_Digest\" --atomic --timeout 8m"
+        ]
+      }
+    }]
+  })
+}
