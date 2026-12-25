@@ -13,7 +13,7 @@ def quantity(value, suffixes):
 
 
 resources = []
-for obj in yaml.safe_load_all(Path(sys.argv[1]).read_text()):
+for obj in yaml.safe_load_all(Path(sys.argv[1]).read_text(encoding="utf-8-sig")):
     if not obj or obj["kind"] not in ("Deployment", "DaemonSet", "StatefulSet"):
         continue
     spec = obj["spec"]

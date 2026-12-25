@@ -76,6 +76,10 @@ resource "aws_cloudwatch_log_group" "control" {
 resource "aws_eks_cluster" "staging" {
   lifecycle {
     precondition {
+      condition     = startswith(data.aws_caller_identity.current.arn, "arn:aws:sts::${var.account_id}:assumed-role/voclabs/")
+      error_message = "EKS creation requires the authorized voclabs CloudShell session; LabRole is inventory-only."
+    }
+    precondition {
       condition = length(distinct([for s in data.aws_subnet.worker : s.availability_zone])) == 2 && alltrue([
         for s in data.aws_subnet.worker : s.vpc_id == data.aws_security_group.admin.vpc_id && s.map_public_ip_on_launch && s.available_ip_address_count >= 16
       ])
@@ -83,9 +87,9 @@ resource "aws_eks_cluster" "staging" {
     }
   }
   depends_on = [aws_cloudwatch_log_group.control]
-  name     = "agentops-staging"
-  role_arn = var.cluster_role_arn
-  version  = var.kubernetes_version
+  name       = "agentops-staging"
+  role_arn   = var.cluster_role_arn
+  version    = var.kubernetes_version
   access_config {
     authentication_mode                         = "API"
     bootstrap_cluster_creator_admin_permissions = false

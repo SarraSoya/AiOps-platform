@@ -8,7 +8,7 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable
@@ -24,6 +24,7 @@ from .model_gateway import (
     ToolCall,
     _tool_calls,
 )
+from .inference_env import load_inference_env
 
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class Capabilities:
     structured_json: bool = True
     tools: bool = True
     structured_streaming: bool = False
+    structured_tools: bool = True
     max_context_tokens: int = 32_000
     external: bool = True
 
@@ -44,6 +46,7 @@ class Capabilities:
             (not request.streaming or self.streaming)
             and (request.response_format is None or self.structured_json)
             and (not request.tools or self.tools)
+            and not (request.tools and request.response_format and not self.structured_tools)
             and not (
                 request.streaming
                 and request.response_format is not None
@@ -219,7 +222,7 @@ class OpenAICompatibleProvider:
     name: str
     endpoint: str
     models_endpoint: str
-    api_key: str | None
+    api_key: str | None = field(repr=False)
     model_candidates: tuple[str, ...]
     capabilities: Capabilities
     cost_policy: str
@@ -260,8 +263,11 @@ class OpenAICompatibleProvider:
         except (httpx.HTTPError, ValueError):
             return self._models
 
-    def choose_model(self, timeout: float) -> str:
+    def choose_model(self, timeout: float, request: InferenceRequest | None = None) -> str:
         models = self.available_models(timeout)
+        if self.name == "groq" and request and request.response_format:
+            # Only these live catalog models are documented to support strict schemas.
+            models = tuple(m for m in models if m in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"})
         if not models:
             raise FreeCapacityUnavailable(f"{self.name} has no validated compatible model")
         return models[0]
@@ -346,7 +352,7 @@ class OpenAICompatibleProvider:
         return None, "unknown"
 
     def generate(self, request: InferenceRequest, timeout: float) -> tuple[dict[str, Any], str, httpx.Headers]:
-        model = self.choose_model(timeout)
+        model = self.choose_model(timeout, request)
         if not self._semaphore.acquire(timeout=timeout):
             raise ProviderHTTPError("provider concurrency limit reached", code="concurrency", retryable=True)
         try:
@@ -366,7 +372,7 @@ class OpenAICompatibleProvider:
         timeout: float,
         on_token: Callable[[str], None],
     ) -> tuple[dict[str, Any], str, int | None, httpx.Headers]:
-        model = self.choose_model(timeout)
+        model = self.choose_model(timeout, request)
         if not self._semaphore.acquire(timeout=timeout):
             raise ProviderHTTPError("provider concurrency limit reached", code="concurrency", retryable=True)
         started = time.monotonic()
@@ -392,6 +398,8 @@ class OpenAICompatibleProvider:
                         if data == "[DONE]":
                             break
                         chunk = json.loads(data)
+                        if self.name == "groq" and (chunk.get("x_groq") or {}).get("usage"):
+                            final["usage"] = chunk["x_groq"]["usage"]
                         if chunk.get("error"):
                             raise ProviderHTTPError(
                                 str((chunk.get("error") or {}).get("message", "stream failed")),
@@ -448,13 +456,15 @@ class ProviderNeutralGateway:
 
     @classmethod
     def from_environment(cls) -> "ProviderNeutralGateway":
+        load_inference_env()
         budget = Decimal(os.getenv("INFERENCE_EXTERNAL_BUDGET_USD", "0"))
-        if budget < 0:
-            raise PolicyViolation("inference budget cannot be negative")
+        if budget != 0:
+            raise PolicyViolation("external inference budget must remain exactly zero")
+        groq_free = os.getenv("GROQ_FREE_TIER_CONFIRMED", "false").lower() == "true"
         groq_candidates = tuple(
             item.strip() for item in os.getenv(
                 "GROQ_MODEL_CANDIDATES",
-                "openai/gpt-oss-20b,openai/gpt-oss-120b,llama-3.1-8b-instant",
+                "openai/gpt-oss-20b,openai/gpt-oss-120b",
             ).split(",") if item.strip()
         )
         providers = [
@@ -464,9 +474,9 @@ class ProviderNeutralGateway:
                 models_endpoint="https://api.groq.com/openai/v1/models",
                 api_key=os.getenv("GROQ_API_KEY"),
                 model_candidates=groq_candidates,
-                capabilities=Capabilities(structured_streaming=False, max_context_tokens=131_072),
-                cost_policy="unknown_free_tier",
-                enabled=os.getenv("GROQ_ENABLED", "false").lower() == "true",
+                capabilities=Capabilities(structured_streaming=False, structured_tools=False, max_context_tokens=131_072),
+                cost_policy="known_zero" if groq_free else "unknown_free_tier",
+                enabled=groq_free and os.getenv("GROQ_ENABLED", "true").lower() == "true",
                 max_concurrency=int(os.getenv("GROQ_MAX_CONCURRENCY", "2")),
             ),
             OpenAICompatibleProvider(
@@ -517,6 +527,8 @@ class ProviderNeutralGateway:
         priority = {"remediation": 0, "investigation": 0, "rag": 1, "general": 2}.get(request.task_type, 2)
         for index, provider in enumerate(self.providers):
             state = self.state_store.get(provider.name)
+            if provider.capabilities.external and getattr(provider, "cost_policy", "known_zero") not in {"known_zero", "openrouter_zero"}:
+                continue
             if not provider.enabled or not state.available(now) or not provider.capabilities.supports(request):
                 continue
             if request.privacy == "local_only" and provider.capabilities.external:
@@ -536,7 +548,8 @@ class ProviderNeutralGateway:
             r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
             r"(?i)(?:aws_secret_access_key|password|api_key)\s*[=:]\s*[^\s,]{12,}",
         )
-        if any(re.search(pattern, request.prompt) for pattern in secret_patterns):
+        serialized = json.dumps({"prompt": request.prompt, "messages": request.messages, "tools": request.tools})
+        if any(re.search(pattern, serialized) for pattern in secret_patterns):
             raise PolicyViolation("prompt appears to contain credentials and cannot be sent to inference")
 
     def _record_success(self, provider: OpenAICompatibleProvider, latency_ms: int, headers: httpx.Headers) -> None:
@@ -546,10 +559,21 @@ class ProviderNeutralGateway:
             headers, "x-ratelimit-remaining-requests", "x-ratelimit-remaining"
         )
         remaining_tokens = OpenAICompatibleProvider._header_int(headers, "x-ratelimit-remaining-tokens")
+        resets = []
+        for remaining, header in ((remaining_requests, "x-ratelimit-reset-requests"), (remaining_tokens, "x-ratelimit-reset-tokens")):
+            if remaining != 0:
+                continue
+            raw = headers.get(header, "")
+            parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", raw)
+            seconds = sum(float(value) * {"ms": .001, "s": 1, "m": 60, "h": 3600}[unit] for value, unit in parts)
+            resets.append(max(1, seconds or 60))
+        reset_at = datetime.now(timezone.utc) + timedelta(seconds=max(resets)) if resets else None
         self.state_store.put(
             provider.name,
             ProviderState(
-                health="healthy",
+                health="exhausted" if resets else "healthy",
+                quota_exhausted_until=reset_at,
+                quota_reset_at=reset_at,
                 remaining_requests=remaining_requests,
                 remaining_tokens=remaining_tokens,
                 latency_ewma_ms=ewma,
@@ -566,6 +590,9 @@ class ProviderNeutralGateway:
         health = "degraded"
         if quota:
             health = "exhausted"
+        elif isinstance(error, ProviderHTTPError) and error.error_code == "rate_limited":
+            health = "unavailable"
+            circuit = datetime.now(timezone.utc) + timedelta(seconds=max(1, error.retry_after or 60))
         elif failures >= self.circuit_failure_threshold:
             health = "unavailable"
             circuit = datetime.now(timezone.utc) + timedelta(seconds=self.circuit_cooldown_seconds)
@@ -620,8 +647,8 @@ class ProviderNeutralGateway:
         task_type: str = "general",
         **_: Any,
     ) -> GatewayResult:
-        if mode == "mock":
-            raise PolicyViolation("mock inference is test-only")
+        if mode not in {"free", "gateway"}:
+            raise PolicyViolation("only zero-budget inference is allowed")
         request = InferenceRequest(
             prompt=prompt, messages=messages, tools=tools, tool_choice=tool_choice,
             response_format=response_format, max_output_tokens=max_output_tokens,
@@ -676,19 +703,30 @@ class ProviderNeutralGateway:
         task_type: str = "rag",
         **_: Any,
     ) -> GatewayResult:
+        if mode not in {"free", "gateway"}:
+            raise PolicyViolation("only zero-budget inference is allowed")
         request = InferenceRequest(
             prompt=prompt, messages=messages, response_format=response_format,
             max_output_tokens=max_output_tokens, task_type=task_type, streaming=True,
         )
         self._validate_request(request)
         fallback: list[str] = []
-        for provider in self._candidates(request):
+        # Groq schemas are non-streaming. Buffer their complete response and feed
+        # the existing RAG parser once; never downgrade its grounding contract.
+        routing_request = replace(request, streaming=False) if response_format else request
+        for provider in self._candidates(routing_request):
             for attempt in range(self.max_attempts_per_provider):
                 started = time.monotonic()
                 try:
-                    body, requested_model, first_token_ms, headers = provider.stream(
-                        request, self.timeout_seconds, on_token
-                    )
+                    buffered = bool(response_format and not provider.capabilities.structured_streaming)
+                    if buffered:
+                        body, requested_model, headers = provider.generate(routing_request, self.timeout_seconds)
+                        body["_text"] = self._validate_result_body(body)[0]
+                        first_token_ms = int((time.monotonic() - started) * 1000)
+                    else:
+                        body, requested_model, first_token_ms, headers = provider.stream(
+                            request, self.timeout_seconds, on_token
+                        )
                     text = str(body.pop("_text", ""))
                     usage = body.get("usage") or {}
                     prompt_tokens = int(usage.get("prompt_tokens") or 0)
@@ -702,6 +740,8 @@ class ProviderNeutralGateway:
                         raise PolicyViolation("OpenRouter selected a model without an explicit free variant")
                     self._record_success(provider, latency_ms, headers)
                     actual_provider = str(body.get("provider") or provider.name)
+                    if buffered:
+                        on_token(text)
                     return GatewayResult(
                         text=text, request_id=str(uuid.uuid4()), requested_mode="free",
                         requested_model=requested_model, actual_model=actual_model,

@@ -1,1 +1,9 @@
 applications: false
+# Staging-only replica overrides; shared k3s source manifests are unchanged.
+replicas:
+  rag-api: 2
+  ingestion-worker: 2
+  agentops-api: 2
+  incident-intake: 2
+  agentops-orchestrator: 2
+  otel-gateway: 2

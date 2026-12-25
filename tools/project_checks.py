@@ -76,6 +76,7 @@ def check_secrets(errors: list[str]) -> None:
     patterns = {
         "AWS access key": re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
         "OpenRouter key": re.compile(r"\bsk-or-v1-[A-Za-z0-9_-]{20,}\b"),
+        "Groq key": re.compile(r"\bgsk_[A-Za-z0-9_-]{20,}\b"),
         "private key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     }
     for path in text_files():

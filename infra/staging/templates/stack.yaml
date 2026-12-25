@@ -10,8 +10,33 @@
 {{- $obj := fromYaml $doc }}
 {{- if hasKey $obj "Error" }}{{ fail (index $obj "Error") }}{{ end }}
 {{- if and $obj.kind (ne $obj.kind "Secret") (ne $obj.kind "Namespace") }}
+{{- if and (eq $obj.kind "Deployment") (hasKey $.Values.replicas $obj.metadata.name) }}
+{{- $_ := set $obj.spec "replicas" (index $.Values.replicas $obj.metadata.name) }}
+{{- $_ := set $obj.spec "strategy" (dict "type" "RollingUpdate" "rollingUpdate" (dict "maxUnavailable" 0 "maxSurge" 1)) }}
+{{- $_ := set $obj.spec.template.spec "topologySpreadConstraints" (list (dict "maxSkew" 1 "topologyKey" "topology.kubernetes.io/zone" "whenUnsatisfiable" "ScheduleAnyway" "labelSelector" $obj.spec.selector) (dict "maxSkew" 1 "topologyKey" "kubernetes.io/hostname" "whenUnsatisfiable" "ScheduleAnyway" "labelSelector" $obj.spec.selector)) }}
+{{- end }}
+{{- if and (eq $obj.kind "ConfigMap") (hasKey $obj "data") (hasKey $obj.data "AGENTOPS_ENVIRONMENT") }}
+{{- $_ := set $obj.data "AGENTOPS_ENVIRONMENT" "staging" }}
+{{- $_ := set $obj.data "GROQ_ENABLED" "true" }}
+{{- end }}
+{{- if and (eq $obj.kind "PodDisruptionBudget") (eq $obj.metadata.name "ingestion-worker") }}
+{{- $_ := unset $obj.spec "maxUnavailable" }}
+{{- $_ := set $obj.spec "minAvailable" 1 }}
+{{- end }}
 ---
-{{ $doc | replace "__BACKEND_IMAGE__" $image | replace "AGENTOPS_ENVIRONMENT: \"kind\"" "AGENTOPS_ENVIRONMENT: \"staging\"" }}
+{{ toYaml $obj | replace "__BACKEND_IMAGE__" $image }}
+{{- if and (eq $obj.kind "Deployment") (hasKey $.Values.replicas $obj.metadata.name) (not (has $obj.metadata.name (list "rag-api" "ingestion-worker"))) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $obj.metadata.name }}
+  namespace: {{ $obj.metadata.namespace }}
+spec:
+  minAvailable: 1
+  selector:
+{{ toYaml $obj.spec.selector | indent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
