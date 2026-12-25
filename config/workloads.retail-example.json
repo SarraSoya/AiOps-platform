@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "environment": "staging",
+  "cluster": "retail-sample",
+  "control_plane_namespace": "agentops",
+  "workloads": [
+    {
+      "service_id": "retail-ui",
+      "namespace": "retail-store",
+      "kind": "Deployment",
+      "name": "ui",
+      "selector": {"app.kubernetes.io/name": "ui"},
+      "monitoring_enabled": true,
+      "remediation_enabled": false,
+      "trace_service": "ui",
+      "sli_queries": {
+        "request_rate": "sum(rate(http_server_requests_seconds_count{service_name=\"ui\"}[5m]))",
+        "error_ratio": "sum(rate(http_server_requests_seconds_count{service_name=\"ui\",status=~\"5..\"}[5m])) / clamp_min(sum(rate(http_server_requests_seconds_count{service_name=\"ui\"}[5m])), 0.001)"
+      },
+      "dependencies": [
+        {"name": "catalog", "kind": "kubernetes_service", "target": "catalog.retail-store.svc:80"},
+        {"name": "cart", "kind": "kubernetes_service", "target": "cart.retail-store.svc:80"},
+        {"name": "orders", "kind": "kubernetes_service", "target": "orders.retail-store.svc:80"}
+      ],
+      "runbooks": ["docs/operations/retail-sample-runbook.md"]
+    }
+  ]
+}

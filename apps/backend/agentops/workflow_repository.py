@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 from decimal import Decimal
 from typing import Any
 
@@ -168,9 +169,15 @@ class PostgresWorkflowRepository:
         query_text: str,
         limit: int = 3,
     ) -> list[dict[str, Any]]:
+        from .workloads import workload_registry
+
         bounded_limit = min(max(limit, 1), 5)
         vector = as_pgvector(embed(query_text, purpose="query"))
         query_hash = hashlib.sha256(query_text.encode()).hexdigest()
+        environment = workload_registry().environment
+        minimum_similarity = float(os.getenv("VERIFIED_MEMORY_MIN_SIMILARITY", "0.2"))
+        if not -1 <= minimum_similarity <= 1:
+            raise ValueError("VERIFIED_MEMORY_MIN_SIMILARITY must be between -1 and 1")
         with connect() as connection:
             rows = list(connection.execute(
                 """
@@ -192,15 +199,19 @@ class PostgresWorkflowRepository:
                 LEFT JOIN action_proposals proposal
                   ON proposal.incident_id=memory.incident_id
                  AND proposal.action_hash=execution.action_hash
-                WHERE memory.environment='learner-lab'
+                WHERE memory.environment=%s
                   AND memory.component=%s
                   AND memory.incident_id<>%s
                   AND memory.embedding_model=%s
                   AND memory.embedding_version=2
+                  AND 1 - (memory.embedding <=> %s::vector) >= %s
                 ORDER BY memory.embedding <=> %s::vector, memory.quality_score DESC
                 LIMIT %s
                 """,
-                (vector, component, investigating_incident_id, MODEL_ID, vector, bounded_limit),
+                (
+                    vector, environment, component, investigating_incident_id,
+                    MODEL_ID, vector, minimum_similarity, vector, bounded_limit,
+                ),
             ).fetchall())
             for rank, row in enumerate(rows, start=1):
                 similarity = max(-1.0, min(1.0, float(row["similarity"])))

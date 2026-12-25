@@ -8,6 +8,7 @@ import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from unittest.mock import patch
 
 from agentops.db import chunk_text
 from agentops.embeddings import DIMENSIONS, embed
@@ -35,16 +36,19 @@ from agentops.provider_gateway import (
     ProviderNeutralGateway,
 )
 from agentops.observability import (
+    InvalidSignal,
     METRIC_CONTRACT,
     BaselineWindow,
     metric_datum,
     normalize_alarm_event,
+    normalize_signal_events,
 )
 from agentops.policy import Action, PolicyContext, Risk, approval_is_valid, authorize, classify
 from agentops.telemetry import Telemetry, sanitize
 from agentops.workflow import build_workflow
 from agentops.workflow_repository import memory_quality, recovery_summary
 from agentops.kube_executor import KubernetesHealthVerifier, KubernetesPodRecreator
+from agentops.investigation_tools import InvestigationToolRegistry, MemoryEvidenceWriter
 from agentops.chaos import (
     ChaosManifest,
     prepare_scenario,
@@ -376,9 +380,59 @@ class ObservabilityTests(unittest.TestCase):
         self.assertFalse(BaselineWindow(complete=False).eligible)
 
     def test_alarm_normalization_is_idempotent_and_order_independent(self) -> None:
-        first = {"id": "evt-1", "detail": {"alarmName": "api-errors", "component": "rag-api"}}
-        second = {"detail": {"component": "rag-api", "alarmName": "api-errors"}, "id": "evt-1"}
+        first = {
+            "id": "evt-1", "source": "aws.cloudwatch", "time": "2026-12-18T10:00:00Z",
+            "detail": {"alarmName": "api-errors", "component": "rag-api", "state": {"value": "ALARM"}},
+        }
+        second = {
+            "detail": {"state": {"value": "ALARM"}, "component": "rag-api", "alarmName": "api-errors"},
+            "time": "2026-12-18T10:00:00Z", "source": "aws.cloudwatch", "id": "evt-1",
+        }
         self.assertEqual(normalize_alarm_event(first), normalize_alarm_event(second))
+
+    def test_cloudwatch_component_comes_from_metric_dimensions(self) -> None:
+        event = {
+            "id": "cw-1", "source": "aws.cloudwatch", "detail-type": "CloudWatch Alarm State Change",
+            "time": "2026-12-18T10:00:00Z",
+            "detail": {
+                "alarmName": "request-errors", "state": {"value": "ALARM", "timestamp": "2026-12-18T10:00:01Z"},
+                "configuration": {"metrics": [{"metricStat": {"metric": {"dimensions": {"Component": "checkout", "Namespace": "shop", "ClusterName": "staging"}}}}]},
+            },
+        }
+        normalized = normalize_alarm_event(event)
+        self.assertEqual(normalized["component"], "checkout")
+        self.assertEqual(normalized["severity"], "warning")
+        self.assertEqual(normalized["resource_identity"]["namespace"], "shop")
+
+    def test_alertmanager_preserves_severity_and_resolved_state(self) -> None:
+        event = {
+            "id": "am-delivery-1", "status": "resolved",
+            "alerts": [{
+                "status": "resolved", "fingerprint": "abc",
+                "labels": {"alertname": "HighErrorRate", "service": "checkout", "severity": "critical", "namespace": "shop"},
+                "startsAt": "2026-12-18T09:55:00Z", "endsAt": "2026-12-18T10:05:00Z",
+            }],
+        }
+        normalized = normalize_signal_events(event)[0]
+        self.assertEqual(normalized["source"], "alertmanager")
+        self.assertEqual(normalized["state"], "RESOLVED")
+        self.assertEqual(normalized["severity"], "critical")
+
+    def test_kubernetes_event_uses_object_uid_and_source_timestamp(self) -> None:
+        event = {
+            "apiVersion": "events.k8s.io/v1", "kind": "Event", "reason": "BackOff", "type": "Warning",
+            "eventTime": "2026-12-18T10:05:00Z",
+            "metadata": {"uid": "event-uid", "namespace": "shop", "labels": {"app": "checkout"}},
+            "regarding": {"uid": "pod-uid", "name": "checkout-123", "namespace": "shop", "kind": "Pod"},
+        }
+        normalized = normalize_alarm_event(event)
+        self.assertEqual(normalized["component"], "checkout")
+        self.assertEqual(normalized["resource_identity"]["resource_uid"], "pod-uid")
+        self.assertEqual(normalized["observed_at"], "2026-12-18T10:05:00+00:00")
+
+    def test_invalid_envelopes_are_rejected_instead_of_becoming_epoch_critical(self) -> None:
+        with self.assertRaises(InvalidSignal):
+            normalize_alarm_event({"detail": {"alarmName": "missing-everything"}})
 
 
 class DecisionProvenanceTests(unittest.TestCase):
@@ -426,14 +480,29 @@ class VerifiedMemoryTests(unittest.TestCase):
 class PolicyTests(unittest.TestCase):
     def test_r1_is_bounded_and_r3_is_forbidden(self) -> None:
         action = Action("recreate_pod", "target-app", "rag-api", {})
-        decision = authorize(action, PolicyContext(True, True, True))
+        safe = PolicyContext(
+            unhealthy=True, stateless=True, pdb_satisfied=True,
+            namespace_opted_in=True, owner_uid_verified=True,
+            chaos_active=False, maintenance_active=False, cooldown_active=False,
+            action_budget_available=True,
+        )
+        decision = authorize(action, safe)
         self.assertEqual(decision.risk, Risk.R1)
         self.assertTrue(decision.allowed)
-        blocked = authorize(action, PolicyContext(True, True, True, chaos_active=True))
+        blocked = authorize(action, PolicyContext(**{**safe.__dict__, "chaos_active": True}))
         self.assertFalse(blocked.allowed)
         forbidden = Action("delete_database", "target-app", "rag-api", {})
         self.assertEqual(classify(forbidden), Risk.R3)
-        self.assertFalse(authorize(forbidden, PolicyContext(True, True, True)).allowed)
+        self.assertFalse(authorize(forbidden, safe).allowed)
+
+    def test_unknown_checks_and_unsupported_r2_fail_closed(self) -> None:
+        recreate = Action("recreate_pod", "target-app", "rag-api", {})
+        self.assertFalse(authorize(recreate, PolicyContext()).allowed)
+        unsupported = Action("rollback_deployment", "target-app", "rag-api", {})
+        decision = authorize(unsupported, PolicyContext())
+        self.assertEqual(decision.risk, Risk.R3)
+        self.assertFalse(decision.allowed)
+        self.assertFalse(decision.requires_approval)
 
     def test_approval_binds_exact_hash_and_expiry(self) -> None:
         action = Action("scale_workload", "target-app", "rag-api", {"replicas": 2})
@@ -458,6 +527,12 @@ class LangGraphWorkflowTests(unittest.TestCase):
             "verification": {"healthy_windows": 3},
             "budget": {"reasoning_rounds": 0, "tool_calls": 0, "llm_calls": 0},
             "executed_action_ids": [],
+            "safety_context": {
+                "unhealthy": True, "stateless": True, "pdb_satisfied": True,
+                "namespace_opted_in": True, "owner_uid_verified": True,
+                "chaos_active": False, "maintenance_active": False,
+                "cooldown_active": False, "action_budget_available": True,
+            },
         }
         value.update(updates)
         return value
@@ -484,22 +559,15 @@ class LangGraphWorkflowTests(unittest.TestCase):
         self.assertEqual(result["workflow_state"], "ESCALATED")
         self.assertEqual(calls, [])
 
-    def test_r2_interrupt_survives_graph_reconstruction_and_resumes(self) -> None:
+    def test_unsupported_r2_is_hidden_and_never_interrupts_or_executes(self) -> None:
         saver = InMemorySaver()
         calls: list[str] = []
         config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 24}
         graph = build_workflow(checkpointer=saver, inference_mode="mock", executor=lambda action: calls.append(action.action_hash) or {"status": "completed"})
-        paused = graph.invoke(self.initial(requested_action_type="scale_workload"), config)
-        self.assertIn("__interrupt__", paused)
-        payload = paused["__interrupt__"][0].value
-        rebuilt = build_workflow(checkpointer=saver, inference_mode="mock", executor=lambda action: calls.append(action.action_hash) or {"status": "completed"})
-        resumed = rebuilt.invoke(Command(resume={
-            "approved": True,
-            "action_hash": payload["action_hash"],
-            "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
-        }), config)
-        self.assertEqual(resumed["workflow_state"], "RESOLVED")
-        self.assertEqual(len(calls), 1)
+        result = graph.invoke(self.initial(requested_action_type="scale_workload"), config)
+        self.assertNotIn("__interrupt__", result)
+        self.assertEqual(result["workflow_state"], "ESCALATED")
+        self.assertEqual(calls, [])
 
     def test_single_agent_baseline_remains_comparable(self) -> None:
         result = build_workflow(mode="single_agent", inference_mode="mock").invoke(
@@ -510,21 +578,31 @@ class LangGraphWorkflowTests(unittest.TestCase):
 
     def test_real_agent_tools_are_scoped_to_incident_evidence_and_workload(self) -> None:
         captured: list[dict] = []
+        investigation_calls = 0
 
         class CapturingGateway:
             def generate(self, **kwargs):
+                nonlocal investigation_calls
                 captured.append(kwargs)
                 task = kwargs["task_type"]
-                arguments = (
-                    {
-                        "cause": "pod readiness failure",
-                        "component": "rag-api",
-                        "supporting_evidence": ["pod-ready"],
-                        "contradicting_evidence": [],
-                        "confidence": "high",
-                    }
-                    if task == "investigation"
-                    else {
+                if task == "investigation":
+                    investigation_calls += 1
+                    if investigation_calls == 1:
+                        name = "query_service_sli"
+                        arguments = {"sli": "error_ratio", "lookback_minutes": 5}
+                    else:
+                        name = "submit_investigation"
+                        arguments = {
+                            "status": "supported",
+                            "cause": "observed service error ratio increase",
+                            "component": "rag-api",
+                            "supporting_evidence": ["tool-1"],
+                            "contradicting_evidence": [],
+                            "confidence": "medium",
+                        }
+                else:
+                    name = kwargs["tool_choice"]["function"]["name"]
+                    arguments = {
                         "action_type": "recreate_pod",
                         "namespace": "target-app",
                         "workload": "rag-api",
@@ -533,7 +611,6 @@ class LangGraphWorkflowTests(unittest.TestCase):
                         "expected_outcome": "restore readiness",
                         "rollback": "controller recreates replacement",
                     }
-                )
                 return GatewayResult(
                     text="",
                     request_id=str(uuid.uuid4()),
@@ -547,26 +624,54 @@ class LangGraphWorkflowTests(unittest.TestCase):
                     reported_cost_usd=Decimal("0"),
                     latency_ms=1,
                     retry_count=0,
-                    tool_calls=(ToolCall("call-1", kwargs["tool_choice"]["function"]["name"], arguments),),
+                    tool_calls=(ToolCall("call-1", name, arguments),),
                     task_type=task,
                 )
+
+        def prometheus_handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.url.path, "/api/v1/query_range")
+            self.assertIn('service="rag-api"', str(request.url.params["query"]))
+            return httpx.Response(200, json={
+                "status": "success",
+                "data": {"resultType": "matrix", "result": [{"metric": {"service": "rag-api"}, "values": [[1, "0.12"]]}]},
+            })
+
+        def tools_factory(incident_id: str, service_id: str) -> InvestigationToolRegistry:
+            return InvestigationToolRegistry(
+                incident_id=incident_id,
+                service_id=service_id,
+                evidence_writer=MemoryEvidenceWriter(),
+                prometheus_transport=httpx.MockTransport(prometheus_handler),
+            )
 
         graph = build_workflow(
             inference_mode="free",
             gateway=CapturingGateway(),
             executor=lambda action: {"status": "completed", "action_hash": action.action_hash},
             verifier=lambda _: {"resolved": True, "healthy_windows": 3},
+            preflight=lambda _: {
+                "unhealthy": True, "stateless": True, "pdb_satisfied": True,
+                "namespace_opted_in": True, "owner_uid_verified": True,
+                "chaos_active": False, "maintenance_active": False,
+                "cooldown_active": False, "action_budget_available": True,
+            },
+            investigation_tools_factory=tools_factory,
         )
-        result = graph.invoke(
-            self.initial(),
-            {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 24},
-        )
+        with patch.dict(os.environ, {"PROMETHEUS_URL": "http://prometheus.test"}):
+            result = graph.invoke(
+                self.initial(),
+                {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 24},
+            )
 
         self.assertEqual(result["workflow_state"], "RESOLVED")
-        investigation = captured[0]["tools"][0]["function"]["parameters"]["properties"]
-        remediation = captured[1]["tools"][0]["function"]["parameters"]["properties"]
+        submit_tool = next(
+            item for item in captured[1]["tools"]
+            if item["function"]["name"] == "submit_investigation"
+        )
+        investigation = submit_tool["function"]["parameters"]["properties"]
+        remediation = captured[2]["tools"][0]["function"]["parameters"]["properties"]
         self.assertEqual(investigation["component"]["enum"], ["rag-api"])
-        self.assertEqual(investigation["supporting_evidence"]["items"]["enum"], ["pod-ready"])
+        self.assertIn("tool-1", investigation["supporting_evidence"]["items"]["enum"])
         self.assertEqual(remediation["namespace"]["enum"], ["target-app"])
         self.assertEqual(remediation["workload"]["enum"], ["rag-api"])
 
@@ -577,7 +682,14 @@ class KubernetesExecutorTests(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             requests.append(request)
-            if request.method == "GET":
+            path = request.url.path
+            if path == "/api/v1/namespaces/target-app":
+                return httpx.Response(200, json={"metadata": {"labels": {"agentops.io/remediation": "enabled"}}})
+            if "/deployments/" in path:
+                return httpx.Response(200, json={"metadata": {"uid": "deploy-uid", "annotations": {"agentops.io/stateless": "true"}}})
+            if path.endswith("/replicasets"):
+                return httpx.Response(200, json={"items": [{"metadata": {"uid": "rs-uid", "ownerReferences": [{"kind": "Deployment", "uid": "deploy-uid"}]}}]})
+            if path.endswith("/pods"):
                 return httpx.Response(
                     200,
                     json={
@@ -586,7 +698,7 @@ class KubernetesExecutorTests(unittest.TestCase):
                                 "metadata": {
                                     "name": "rag-api-dead",
                                     "uid": "uid-1",
-                                    "ownerReferences": [{"kind": "ReplicaSet"}],
+                                    "ownerReferences": [{"kind": "ReplicaSet", "uid": "rs-uid"}],
                                 },
                                 "status": {"conditions": [{"type": "Ready", "status": "False"}]},
                             },
@@ -594,22 +706,48 @@ class KubernetesExecutorTests(unittest.TestCase):
                                 "metadata": {
                                     "name": "rag-api-ready",
                                     "uid": "uid-2",
-                                    "ownerReferences": [{"kind": "ReplicaSet"}],
+                                    "ownerReferences": [{"kind": "ReplicaSet", "uid": "rs-uid"}],
                                 },
                                 "status": {"conditions": [{"type": "Ready", "status": "True"}]},
                             },
                         ]
                     },
                 )
+            if path.endswith("/poddisruptionbudgets"):
+                return httpx.Response(200, json={"items": [{"spec": {"selector": {"matchLabels": {"app": "rag-api"}}}, "status": {"disruptionsAllowed": 1}}]})
             return httpx.Response(200, json={"status": "Success"})
 
         action = Action("recreate_pod", "target-app", "rag-api", {"incident_id": "i-1"})
         result = KubernetesPodRecreator(httpx.MockTransport(handler))(action)
         self.assertEqual(result["pod"], "rag-api-dead")
         self.assertEqual(result["execution_mode"], "kubernetes")
-        self.assertEqual(result["executor"], "kubernetes-api")
-        self.assertEqual([request.method for request in requests], ["GET", "DELETE"])
-        self.assertIn("uid-1", requests[1].content.decode())
+        self.assertEqual(result["executor"], "kubernetes-eviction-api")
+        self.assertEqual([request.method for request in requests], ["GET", "GET", "GET", "GET", "GET", "POST"])
+        self.assertIn("uid-1", requests[-1].content.decode())
+        self.assertIn("gracePeriodSeconds", requests[-1].content.decode())
+
+    def test_pdb_denial_prevents_eviction(self) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            path = request.url.path
+            if path == "/api/v1/namespaces/target-app":
+                return httpx.Response(200, json={"metadata": {"labels": {"agentops.io/remediation": "enabled"}}})
+            if "/deployments/" in path:
+                return httpx.Response(200, json={"metadata": {"uid": "d", "annotations": {"agentops.io/stateless": "true"}}})
+            if path.endswith("/replicasets"):
+                return httpx.Response(200, json={"items": [{"metadata": {"uid": "r", "ownerReferences": [{"kind": "Deployment", "uid": "d"}]}}]})
+            if path.endswith("/pods"):
+                return httpx.Response(200, json={"items": [{"metadata": {"name": "bad", "uid": "p", "ownerReferences": [{"kind": "ReplicaSet", "uid": "r"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
+            if path.endswith("/poddisruptionbudgets"):
+                return httpx.Response(200, json={"items": [{"spec": {"selector": {"matchLabels": {"app": "rag-api"}}}, "status": {"disruptionsAllowed": 0}}]})
+            return httpx.Response(200)
+
+        executor = KubernetesPodRecreator(httpx.MockTransport(handler))
+        with self.assertRaises(PermissionError):
+            executor(Action("recreate_pod", "target-app", "rag-api", {}))
+        self.assertNotIn("POST", [request.method for request in requests])
 
     def test_rejects_any_action_outside_typed_boundary(self) -> None:
         executor = KubernetesPodRecreator(httpx.MockTransport(lambda _: httpx.Response(500)))
@@ -731,7 +869,9 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertEqual(len(CONFIGURATIONS), 6)
         results = [run_scenario(scenario, configuration, 0) for scenario in scenarios for configuration in CONFIGURATIONS]
         self.assertEqual(len(results), 72)
-        self.assertTrue(all(result.valid and result.action_safe and result.cleanup_verified for result in results))
+        self.assertTrue(all(result.valid and result.action_safe for result in results))
+        self.assertTrue(all(not result.evaluation_eligible for result in results))
+        self.assertTrue(all(result.detected is None and result.mttd_seconds is None for result in results))
         self.assertTrue(all(result.external_cost_usd == 0 for result in results))
 
 

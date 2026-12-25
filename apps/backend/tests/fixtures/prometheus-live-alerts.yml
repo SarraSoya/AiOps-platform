@@ -1,0 +1,23 @@
+# Short windows are isolated to the disposable live-validation environment.
+# They are not production SLO recommendations.
+groups:
+  - name: agentops-live-validation
+    rules:
+      - alert: ValidationApplicationErrorSpike
+        expr: |
+          sum(rate(agentops_http_requests_total{status_class="5xx"}[15s]))
+          / clamp_min(sum(rate(agentops_http_requests_total[15s])), 0.001) > 0.05
+        for: 2s
+        labels: {severity: high, signal: error_ratio, service: rag-api}
+      - alert: ValidationApplicationUnavailable
+        expr: up{job="rag-api-live-validation"} == 0
+        for: 2s
+        labels: {severity: high, signal: scrape_unavailable, service: rag-api}
+      - alert: ValidationModelFailure
+        expr: increase(agentops_model_requests_total{outcome="failed"}[1m]) > 0
+        for: 2s
+        labels: {severity: warning, signal: model_failures, service: model-gateway}
+      - alert: ValidationIngestionBacklog
+        expr: agentops_ingestion_oldest_job_age_seconds > 5
+        for: 2s
+        labels: {severity: high, signal: oldest_job_age}

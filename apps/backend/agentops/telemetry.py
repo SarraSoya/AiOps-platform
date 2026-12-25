@@ -70,29 +70,89 @@ class Telemetry:
         input: Any = None,
         metadata: dict[str, Any] | None = None,
     ) -> Iterator[Any | None]:
-        if not self.enabled or self.client is None:
-            yield None
-            return
+        otel_manager = None
+        otel_span = None
         try:
-            with self.client.start_as_current_observation(
-                name=name,
-                as_type=as_type,
-                input=sanitize(input),
-                metadata=sanitize(metadata or {}),
-            ) as observation:
-                yield observation
+            from opentelemetry import trace
+
+            otel_manager = trace.get_tracer("agentops.workflow").start_as_current_span(name)
+            otel_span = otel_manager.__enter__()
+            otel_span.set_attribute("agentops.observation.type", as_type)
+            for key in ("incident_id", "service_id", "tool_name", "round", "agent_id"):
+                value = (metadata or {}).get(key)
+                if value is not None:
+                    otel_span.set_attribute(f"agentops.{key}", str(value)[:256])
         except Exception:
-            # Observation is deliberately never a workflow dependency.
-            yield None
+            otel_manager = None
+            otel_span = None
+
+        manager = None
+        observation = None
+        trace_context = None
+        incident_id = (metadata or {}).get("incident_id")
+        if self.enabled and self.client is not None and incident_id:
+            try:
+                trace_context = {"trace_id": self.client.create_trace_id(seed=str(incident_id))}
+            except Exception:
+                trace_context = None
+        if self.enabled and self.client is not None:
+            try:
+                manager = self.client.start_as_current_observation(
+                    name=name,
+                    as_type=as_type,
+                    input=sanitize(input),
+                    metadata=sanitize(metadata or {}),
+                    trace_context=trace_context,
+                )
+                observation = manager.__enter__()
+            except Exception:
+                manager = None
+                observation = None
+        try:
+            yield observation
+        except BaseException as error:
+            if otel_span is not None:
+                try:
+                    otel_span.record_exception(error)
+                except Exception:
+                    pass
+            if manager is not None:
+                try:
+                    manager.__exit__(type(error), error, error.__traceback__)
+                except Exception:
+                    pass
+            if otel_manager is not None:
+                try:
+                    otel_manager.__exit__(type(error), error, error.__traceback__)
+                except Exception:
+                    pass
+            raise
+        else:
+            if manager is not None:
+                try:
+                    manager.__exit__(None, None, None)
+                except Exception:
+                    pass
+            if otel_manager is not None:
+                try:
+                    otel_manager.__exit__(None, None, None)
+                except Exception:
+                    pass
 
     def event(self, name: str, *, input: Any = None, metadata: dict[str, Any] | None = None) -> None:
         if not self.enabled or self.client is None:
             return
         try:
+            incident_id = (metadata or {}).get("incident_id")
+            trace_context = (
+                {"trace_id": self.client.create_trace_id(seed=str(incident_id))}
+                if incident_id else None
+            )
             self.client.create_event(
                 name=name,
                 input=sanitize(input),
                 metadata=sanitize(metadata or {}),
+                trace_context=trace_context,
             )
         except Exception:
             return

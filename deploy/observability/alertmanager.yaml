@@ -1,0 +1,64 @@
+apiVersion: v1
+kind: Secret
+metadata: {name: alertmanager-webhook, namespace: observability}
+type: Opaque
+stringData:
+  token: "__ALERTMANAGER_WEBHOOK_TOKEN__"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: alertmanager-config, namespace: observability}
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: agentops-intake
+      group_by: [alertname, cluster, namespace, service, deployment]
+      group_wait: 15s
+      group_interval: 2m
+      repeat_interval: 2h
+    inhibit_rules:
+      - source_matchers: ['severity="high"']
+        target_matchers: ['severity="warning"']
+        equal: [cluster, namespace, service, deployment]
+    receivers:
+      - name: agentops-intake
+        webhook_configs:
+          - url: http://agentops-api.agentops.svc:8080/api/v1/signals/alertmanager
+            send_resolved: true
+            max_alerts: 50
+            http_config:
+              authorization:
+                type: Bearer
+                credentials_file: /etc/alertmanager/secrets/token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: alertmanager, namespace: observability}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: alertmanager}}
+  template:
+    metadata: {labels: {app: alertmanager}}
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.35.1
+          args: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+          ports: [{name: http, containerPort: 9093}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/alertmanager/alertmanager.yml, subPath: alertmanager.yml}
+            - {name: secret, mountPath: /etc/alertmanager/secrets, readOnly: true}
+            - {name: data, mountPath: /alertmanager}
+          readinessProbe: {httpGet: {path: /-/ready, port: http}, initialDelaySeconds: 5, periodSeconds: 10}
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 200m, memory: 256Mi}}
+      volumes:
+        - {name: config, configMap: {name: alertmanager-config}}
+        - {name: secret, secret: {secretName: alertmanager-webhook}}
+        - {name: data, emptyDir: {sizeLimit: 1Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: alertmanager, namespace: observability}
+spec: {selector: {app: alertmanager}, ports: [{name: http, port: 9093, targetPort: http}]}

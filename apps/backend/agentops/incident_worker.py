@@ -5,8 +5,9 @@ import time
 
 import httpx
 
-from .config import settings
-from .incidents import intake_event
+from .config import settings, validate_runtime_settings
+from .incidents import intake_events
+from .instrumentation import configure_structured_logging, configure_worker_opentelemetry, start_metrics_server
 
 
 stopping = False
@@ -24,7 +25,9 @@ def process_one() -> bool:
         message = response.json()
         if not message:
             return False
-        intake_event(message["event"])
+        # Alertmanager may batch multiple independent alerts in one delivery.
+        # Validate and persist every source signal before acknowledging the queue item.
+        intake_events(message["event"])
         acknowledgement = client.post(
             f"{settings.object_broker_url}/incident-queue/ack",
             json={"receipt_handle": message["receipt_handle"]},
@@ -34,6 +37,10 @@ def process_one() -> bool:
 
 
 def main() -> None:
+    validate_runtime_settings()
+    configure_structured_logging()
+    configure_worker_opentelemetry("incident-intake")
+    start_metrics_server()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     while not stopping:

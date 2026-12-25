@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentops-probe
+  labels:
+    agentops.io/monitoring: enabled
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unavailable-probe
+  namespace: agentops-probe
+  labels:
+    app: unavailable-probe
+    agentops.io/monitoring: enabled
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: unavailable-probe
+  template:
+    metadata:
+      labels:
+        app: unavailable-probe
+        agentops.io/monitoring: enabled
+    spec:
+      containers:
+        - name: probe
+          image: registry.k8s.io/pause:agentops-validation-missing
+          imagePullPolicy: Always
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 20m, memory: 16Mi}

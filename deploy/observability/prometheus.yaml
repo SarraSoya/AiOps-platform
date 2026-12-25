@@ -1,0 +1,152 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: prometheus-config, namespace: observability}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      external_labels: {platform: agentops}
+    rule_files: [/etc/prometheus/rules/*.yml]
+    alerting:
+      alertmanagers:
+        - static_configs: [{targets: ["alertmanager.observability.svc:9093"]}]
+    scrape_configs:
+      - job_name: annotated-pods
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: service
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      - job_name: kube-state-metrics
+        static_configs: [{targets: ["kube-state-metrics.observability.svc:8080"]}]
+      - job_name: otel-collector
+        static_configs: [{targets: ["otel-gateway.observability.svc:9464"]}]
+      - job_name: kubernetes-cadvisor
+        scheme: https
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config: {ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt, insecure_skip_verify: false}
+        kubernetes_sd_configs: [{role: node}]
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+  alerts.yml: |
+    groups:
+      - name: agentops-service-slis
+        rules:
+          - alert: AgentOpsApplicationErrorSpike
+            expr: |
+              (
+                sum by (service, namespace) (rate(agentops_http_requests_total{status_class="5xx"}[5m]))
+                / clamp_min(sum by (service, namespace) (rate(agentops_http_requests_total[5m])), 0.001) > 0.05
+              )
+              or
+              (
+                sum by (service) (rate(agentops_stream_requests_total{outcome="error"}[5m]))
+                / clamp_min(sum by (service) (rate(agentops_stream_requests_total[5m])), 0.001) > 0.05
+              )
+            for: 2m
+            labels: {severity: high, signal: error_ratio}
+            annotations:
+              summary: "Application error ratio exceeds 5%"
+              runbook: "service-error-spike"
+          - alert: AgentOpsP95LatencyHigh
+            expr: histogram_quantile(0.95, sum by (service, namespace, le) (rate(agentops_http_request_duration_seconds_bucket[5m]))) > 2
+            for: 5m
+            labels: {severity: warning, signal: p95_latency}
+            annotations: {summary: "Application p95 latency exceeds two seconds"}
+          - alert: AgentOpsIngestionBacklog
+            expr: agentops_ingestion_oldest_job_age_seconds > 300
+            for: 2m
+            labels: {severity: high, signal: oldest_job_age}
+            annotations: {summary: "Oldest ingestion job is more than five minutes old"}
+          - alert: AgentOpsModelFailures
+            expr: sum(rate(agentops_model_requests_total{outcome!="completed"}[5m])) > 0
+            for: 2m
+            labels: {severity: warning, service: model-gateway, signal: model_failures}
+            annotations: {summary: "Model gateway is returning failures"}
+      - name: agentops-kubernetes-health
+        rules:
+          - alert: AgentOpsWorkloadUnavailable
+            expr: |
+              kube_deployment_status_replicas_unavailable > 0
+              and on (namespace, deployment)
+              kube_deployment_labels{label_agentops_io_monitoring="enabled"} == 1
+            for: 2m
+            labels: {severity: high, signal: unavailable_replicas}
+            annotations: {summary: "A monitored deployment has unavailable replicas"}
+          - alert: AgentOpsPodRestarting
+            expr: |
+              increase(kube_pod_container_status_restarts_total[10m]) > 2
+              and on (namespace, pod)
+              kube_pod_labels{label_agentops_io_monitoring="enabled"} == 1
+            for: 1m
+            labels: {severity: warning, signal: restart_rate}
+            annotations: {summary: "A monitored pod is restarting repeatedly"}
+          - alert: AgentOpsContainerCpuSaturation
+            expr: |
+              sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=""}[5m])) > 0.9
+              and on (namespace, pod)
+              kube_pod_labels{label_agentops_io_monitoring="enabled"} == 1
+            for: 5m
+            labels: {severity: warning, signal: cpu_saturation}
+            annotations: {summary: "Container CPU usage is saturated"}
+          - alert: AgentOpsContainerMemoryNearLimit
+            expr: |
+              sum by (namespace, pod) (container_memory_working_set_bytes{container!=""})
+              / clamp_min(sum by (namespace, pod) (container_spec_memory_limit_bytes{container!=""}), 1) > 0.9
+              and on (namespace, pod)
+              kube_pod_labels{label_agentops_io_monitoring="enabled"} == 1
+            for: 5m
+            labels: {severity: warning, signal: memory_saturation}
+            annotations: {summary: "Container memory is above 90% of its limit"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: prometheus, namespace: observability}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: prometheus}}
+  template:
+    metadata: {labels: {app: prometheus}}
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.13.7
+          args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d", "--web.enable-lifecycle"]
+          ports: [{name: http, containerPort: 9090}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus/prometheus.yml, subPath: prometheus.yml}
+            - {name: config, mountPath: /etc/prometheus/rules/alerts.yml, subPath: alerts.yml}
+            - {name: data, mountPath: /prometheus}
+          readinessProbe: {httpGet: {path: /-/ready, port: http}, initialDelaySeconds: 5, periodSeconds: 10}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 1Gi}}
+      volumes:
+        - {name: config, configMap: {name: prometheus-config}}
+        - {name: data, emptyDir: {sizeLimit: 5Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: prometheus, namespace: observability}
+spec: {selector: {app: prometheus}, ports: [{name: http, port: 9090, targetPort: http}]}

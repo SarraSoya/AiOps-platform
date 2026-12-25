@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
 
+from .workloads import workload_registry
+
 
 class Risk(StrEnum):
     R0 = "R0"
@@ -35,13 +37,16 @@ class Action:
 
 @dataclass(frozen=True)
 class PolicyContext:
-    unhealthy: bool
-    stateless: bool
-    pdb_satisfied: bool
-    chaos_active: bool = False
-    maintenance_active: bool = False
-    cooldown_active: bool = False
-    action_budget_available: bool = True
+    # None means the predicate was not observed. Unknown safety state fails closed.
+    unhealthy: bool | None = None
+    stateless: bool | None = None
+    pdb_satisfied: bool | None = None
+    namespace_opted_in: bool | None = None
+    owner_uid_verified: bool | None = None
+    chaos_active: bool | None = None
+    maintenance_active: bool | None = None
+    cooldown_active: bool | None = None
+    action_budget_available: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -58,36 +63,34 @@ def classify(action: Action) -> Risk:
         return Risk.R0
     if action.action_type == "recreate_pod":
         return Risk.R1
-    if action.action_type in {
-        "rollback_deployment",
-        "scale_workload",
-        "pause_worker",
-        "requeue_ingestion",
-        "quarantine_document",
-        "change_rag_configuration",
-    }:
-        return Risk.R2
+    # No R2 capability is currently backed by an executor, verifier and
+    # compensating operation. Unsupported advertised actions are forbidden.
     return Risk.R3
 
 
 def authorize(action: Action, context: PolicyContext) -> Decision:
     risk = classify(action)
+    try:
+        remediable = {
+            (item.namespace, item.name) for item in workload_registry().remediable()
+        }
+    except (OSError, ValueError):
+        remediable = set()
     checks = {
-        "target_namespace": action.namespace == "target-app",
-        "target_allowlisted": action.workload in {"rag-api", "rag-web", "ingestion-worker"},
-        "unhealthy": context.unhealthy,
-        "stateless": context.stateless,
-        "pdb_satisfied": context.pdb_satisfied,
-        "outside_chaos": not context.chaos_active,
-        "outside_maintenance": not context.maintenance_active,
-        "cooldown_clear": not context.cooldown_active,
-        "action_budget": context.action_budget_available,
+        "target_namespace": any(namespace == action.namespace for namespace, _ in remediable),
+        "target_allowlisted": (action.namespace, action.workload) in remediable,
+        "unhealthy": context.unhealthy is True,
+        "stateless": context.stateless is True,
+        "pdb_satisfied": context.pdb_satisfied is True,
+        "namespace_opted_in": context.namespace_opted_in is True,
+        "owner_uid_verified": context.owner_uid_verified is True,
+        "outside_chaos": context.chaos_active is False,
+        "outside_maintenance": context.maintenance_active is False,
+        "cooldown_clear": context.cooldown_active is False,
+        "action_budget": context.action_budget_available is True,
     }
     if risk == Risk.R3:
         return Decision(risk, False, False, checks, "operation is forbidden")
-    if risk == Risk.R2:
-        allowed = checks["target_namespace"] and checks["target_allowlisted"]
-        return Decision(risk, allowed, True, checks, "exact unexpired human approval required")
     if risk == Risk.R0:
         return Decision(risk, checks["target_namespace"], False, checks, "read-only")
     allowed = action.action_type == "recreate_pod" and all(checks.values())

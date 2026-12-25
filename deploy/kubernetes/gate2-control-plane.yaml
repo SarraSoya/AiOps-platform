@@ -1,0 +1,182 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentops
+  labels: {agentops.io/control-plane: "true"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agentops-runtime, namespace: agentops}
+data:
+  AGENTOPS_ENVIRONMENT: "kind"
+  AGENTOPS_API_ROLE: "control"
+  AGENTOPS_WORKLOAD_CONFIG: "/app/config/workloads.json"
+  OBJECT_BROKER_URL: "http://s3-broker.target-app.svc:8081"
+  PROMETHEUS_URL: "http://prometheus.observability.svc:9090"
+  TEMPO_URL: "http://tempo.observability.svc:3200"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-gateway.observability.svc:4317"
+  OTEL_EXPORTER_OTLP_INSECURE: "true"
+  INFERENCE_MODE: "free"
+  INFERENCE_EXTERNAL_BUDGET_USD: "0"
+  MAX_REASONING_ROUNDS: "4"
+  MAX_INVESTIGATION_TOOL_CALLS: "8"
+  MAX_INVESTIGATION_LLM_CALLS: "5"
+  MAX_INVESTIGATION_SECONDS: "180"
+  LEASE_SECONDS: "60"
+  MAINTENANCE_MODE: "false"
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: agentops-runtime, namespace: agentops}
+type: Opaque
+stringData:
+  DATABASE_URL: "__DATABASE_URL__"
+  OPENROUTER_API_KEY: "__ZERO_COST_PROVIDER_KEY__"
+  ALERTMANAGER_WEBHOOK_TOKEN: "__ALERTMANAGER_WEBHOOK_TOKEN__"
+  TRUSTED_GATEWAY_TOKEN: "__TRUSTED_GATEWAY_TOKEN__"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agentops-control-api, namespace: agentops}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agentops-incident-intake, namespace: agentops}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agentops-orchestrator, namespace: agentops}
+automountServiceAccountToken: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agentops-api, namespace: agentops}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: agentops-api}}
+  template:
+    metadata:
+      labels: {app: agentops-api}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/path: "/metrics"}
+    spec:
+      serviceAccountName: agentops-control-api
+      containers:
+        - name: api
+          image: __BACKEND_IMAGE__
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: OTEL_SERVICE_NAME, value: agentops-control-api}
+          envFrom:
+            - {configMapRef: {name: agentops-runtime}}
+            - {secretRef: {name: agentops-runtime}}
+          ports: [{name: http, containerPort: 8080}]
+          startupProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 3, failureThreshold: 40}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, initialDelaySeconds: 5, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 10}
+          resources: {requests: {cpu: 100m, memory: 192Mi}, limits: {cpu: 500m, memory: 768Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agentops-api, namespace: agentops}
+spec: {selector: {app: agentops-api}, ports: [{name: http, port: 8080, targetPort: http}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: incident-intake, namespace: agentops}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: incident-intake}}
+  template:
+    metadata:
+      labels: {app: incident-intake}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      serviceAccountName: agentops-incident-intake
+      containers:
+        - name: worker
+          image: __BACKEND_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "agentops.incident_worker"]
+          env:
+            - {name: OTEL_SERVICE_NAME, value: incident-intake}
+            - {name: METRICS_PORT, value: "9090"}
+          envFrom:
+            - {configMapRef: {name: agentops-runtime}}
+            - {secretRef: {name: agentops-runtime}}
+          ports: [{name: metrics, containerPort: 9090}]
+          livenessProbe: {exec: {command: ["sh", "-c", "kill -0 1"]}, initialDelaySeconds: 10, periodSeconds: 15}
+          resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {cpu: 200m, memory: 192Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agentops-orchestrator, namespace: agentops}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: agentops-orchestrator}}
+  template:
+    metadata:
+      labels: {app: agentops-orchestrator}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      serviceAccountName: agentops-orchestrator
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: worker
+          image: __BACKEND_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "agentops.orchestrator_worker"]
+          env:
+            - {name: OTEL_SERVICE_NAME, value: agentops-orchestrator}
+            - {name: METRICS_PORT, value: "9090"}
+            - {name: LANGGRAPH_STRICT_MSGPACK, value: "true"}
+          envFrom:
+            - {configMapRef: {name: agentops-runtime}}
+            - {secretRef: {name: agentops-runtime}}
+          ports: [{name: metrics, containerPort: 9090}]
+          livenessProbe: {exec: {command: ["sh", "-c", "kill -0 1"]}, initialDelaySeconds: 10, periodSeconds: 15}
+          resources: {requests: {cpu: 75m, memory: 192Mi}, limits: {cpu: 500m, memory: 768Mi}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agentops-opted-in-access, namespace: target-app}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets", "controllerrevisions"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agentops-orchestrator, namespace: target-app}
+subjects:
+  - {kind: ServiceAccount, name: agentops-orchestrator, namespace: agentops}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentops-opted-in-access}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: agentops-opted-in-namespace-reader}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["target-app"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: agentops-opted-in-namespace-reader}
+subjects:
+  - {kind: ServiceAccount, name: agentops-orchestrator, namespace: agentops}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agentops-opted-in-namespace-reader}

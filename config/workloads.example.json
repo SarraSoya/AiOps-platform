@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "environment": "learner-lab",
+  "cluster": "agentops-lab",
+  "control_plane_namespace": "agentops",
+  "workloads": [
+    {
+      "service_id": "rag-api",
+      "namespace": "target-app",
+      "kind": "Deployment",
+      "name": "rag-api",
+      "selector": {"app": "rag-api"},
+      "monitoring_enabled": true,
+      "remediation_enabled": true,
+      "trace_service": "rag-api",
+      "sli_queries": {
+        "request_rate": "sum(rate(agentops_http_requests_total{service=\"rag-api\"}[5m]))",
+        "error_ratio": "sum(rate(agentops_http_requests_total{service=\"rag-api\",status_class=\"5xx\"}[5m])) / clamp_min(sum(rate(agentops_http_requests_total{service=\"rag-api\"}[5m])), 0.001)",
+        "p95_latency": "histogram_quantile(0.95, sum by (le) (rate(agentops_http_request_duration_seconds_bucket{service=\"rag-api\"}[5m])))"
+      },
+      "dependencies": [
+        {"name": "postgres", "kind": "kubernetes_service", "target": "postgres.target-app.svc:5432"},
+        {"name": "object-broker", "kind": "http", "target": "http://s3-broker.target-app.svc:8081", "health_path": "/health/live"},
+        {"name": "model-provider", "kind": "model_provider", "target": "configured-provider-gateway"}
+      ],
+      "runbooks": ["docs/operations/runbook.md"]
+    },
+    {
+      "service_id": "ingestion-worker",
+      "namespace": "target-app",
+      "kind": "Deployment",
+      "name": "ingestion-worker",
+      "selector": {"app": "ingestion-worker"},
+      "monitoring_enabled": true,
+      "remediation_enabled": true,
+      "trace_service": "ingestion-worker",
+      "sli_queries": {
+        "oldest_job_age": "agentops_ingestion_oldest_job_age_seconds",
+        "failure_rate": "sum(rate(agentops_ingestion_jobs_total{outcome=\"failed\"}[5m])) / clamp_min(sum(rate(agentops_ingestion_jobs_total[5m])), 0.001)"
+      },
+      "dependencies": [
+        {"name": "postgres", "kind": "kubernetes_service", "target": "postgres.target-app.svc:5432"},
+        {"name": "object-broker", "kind": "http", "target": "http://s3-broker.target-app.svc:8081", "health_path": "/health/live"}
+      ],
+      "runbooks": ["docs/operations/runbook.md"]
+    }
+  ]
+}

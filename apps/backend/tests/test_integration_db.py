@@ -4,10 +4,12 @@ import os
 import unittest
 import uuid
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 
 from agentops.db import (
     claim_job,
+    complete_job,
     connect,
     create_document,
     migrate,
@@ -20,6 +22,8 @@ from agentops.incidents import intake_event
 from agentops.incidents import intake_fault_observation
 from agentops.workflow import postgres_workflow
 from agentops.workflow_repository import PostgresWorkflowRepository
+from agentops.policy import Action
+from agentops import orchestrator_worker
 from agentops.chaos import ChaosManager, ChaosManifest, sign_manifest
 from langgraph.types import Command
 
@@ -89,6 +93,107 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertEqual(claimed["document_id"], document["id"])
         self.assertEqual(claimed["lease_owner"], "recovery-test")
 
+    def test_two_workers_cannot_claim_the_same_ingestion_job(self) -> None:
+        key = f"concurrent-claim-{uuid.uuid4()}"
+        document, _ = create_document(
+            idempotency_key=key, filename="claim.txt", content=b"claim once",
+            object_key=f"documents/{uuid.uuid4()}/source", object_version_id="v1",
+        )
+        barrier = threading.Barrier(2)
+        claimed: list[dict | None] = []
+
+        def run(worker: str) -> None:
+            barrier.wait()
+            claimed.append(claim_job(worker, 30, document_id=document["id"]))
+
+        threads = [threading.Thread(target=run, args=(f"worker-{index}",)) for index in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(sum(item is not None for item in claimed), 1)
+
+    def test_stale_ingestion_worker_is_fenced_after_reclaim(self) -> None:
+        key = f"fenced-ingestion-{uuid.uuid4()}"
+        document, _ = create_document(
+            idempotency_key=key, filename="fenced.txt", content=b"fenced content",
+            object_key=f"documents/{uuid.uuid4()}/source", object_version_id="v1",
+        )
+        stale = claim_job("stale-worker", 30, document_id=document["id"])
+        assert stale is not None
+        with connect() as connection:
+            connection.execute(
+                "UPDATE ingestion_jobs SET lease_expires_at=now()-interval '1 second' WHERE id=%s",
+                (stale["id"],),
+            )
+        current = claim_job("current-worker", 30, document_id=document["id"])
+        assert current is not None
+        with self.assertRaises(RuntimeError):
+            complete_job(stale, "stale write must not persist")
+        complete_job(current, "current worker evidence")
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT status, lease_token FROM ingestion_jobs WHERE id=%s", (current["id"],)
+            ).fetchone()
+            chunks = connection.execute(
+                "SELECT content FROM chunks WHERE document_id=%s", (document["id"],)
+            ).fetchall()
+        self.assertEqual(row["status"], "completed")
+        self.assertIsNone(row["lease_token"])
+        self.assertEqual([item["content"] for item in chunks], ["current worker evidence"])
+
+    def test_orchestration_fencing_blocks_stale_terminal_write(self) -> None:
+        incident_id = uuid.uuid4()
+        with connect() as connection:
+            connection.execute("UPDATE orchestration_jobs SET status='completed' WHERE status<>'completed'")
+            connection.execute(
+                "INSERT INTO incidents (id, fingerprint, state, severity, component, title, last_event_at) "
+                "VALUES (%s, %s, 'DETECTED', 'high', 'rag-api', 'fencing-test', now())",
+                (incident_id, __import__("hashlib").sha256(str(incident_id).encode()).hexdigest()),
+            )
+            connection.execute(
+                "INSERT INTO orchestration_jobs (incident_id, status, next_attempt_at) VALUES (%s, 'pending', now())",
+                (incident_id,),
+            )
+        stale = orchestrator_worker.claim_job()
+        assert stale is not None
+        with connect() as connection:
+            connection.execute(
+                "UPDATE orchestration_jobs SET lease_expires_at=now()-interval '1 second' WHERE id=%s",
+                (stale["id"],),
+            )
+        current = orchestrator_worker.claim_job()
+        assert current is not None
+        with self.assertRaises(RuntimeError):
+            orchestrator_worker.finish(stale, {"workflow_state": "RESOLVED"})
+        orchestrator_worker.finish(current, {"workflow_state": "INCONCLUSIVE"})
+        with connect() as connection:
+            row = connection.execute("SELECT state FROM incidents WHERE id=%s", (incident_id,)).fetchone()
+        self.assertEqual(row["state"], "INCONCLUSIVE")
+
+    def test_action_reservation_allows_only_one_external_side_effect_owner(self) -> None:
+        incident_id = uuid.uuid4()
+        with connect() as connection:
+            connection.execute(
+                "INSERT INTO incidents (id, fingerprint, state, severity, component, title, last_event_at) "
+                "VALUES (%s, %s, 'DETECTED', 'high', 'rag-api', 'reservation-test', now())",
+                (incident_id, __import__("hashlib").sha256(str(incident_id).encode()).hexdigest()),
+            )
+        action = Action("recreate_pod", "target-app", "rag-api", {"incident_id": str(incident_id)})
+        barrier = threading.Barrier(2)
+        results: list[bool] = []
+
+        def reserve() -> None:
+            barrier.wait()
+            results.append(PostgresWorkflowRepository().reserve_execution(str(incident_id), action))
+
+        threads = [threading.Thread(target=reserve) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(sorted(results), [False, True])
+
     def test_actual_model_metadata_is_persisted_at_zero_cost(self) -> None:
         result = ModelGateway().generate(prompt="persist model metadata", mode="mock")
         record_model_call(result, related_id="integration-test")
@@ -108,8 +213,9 @@ class DatabaseIntegrationTests(unittest.TestCase):
         alarm_name = f"phase3-test-{uuid.uuid4()}"
         event = {
             "id": f"event-{uuid.uuid4()}",
+            "source": "aws.cloudwatch",
             "time": "2026-11-29T12:00:00+00:00",
-            "detail": {"alarmName": alarm_name, "component": "rag-api"},
+            "detail": {"alarmName": alarm_name, "component": "rag-api", "state": {"value": "ALARM"}},
         }
         first_id, first_created = intake_event(event)
         second_id, second_created = intake_event(event)
@@ -121,6 +227,37 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 "SELECT occurrence_count FROM incidents WHERE id=%s", (first_id,)
             ).fetchone()
         self.assertEqual(row["occurrence_count"], 1)
+
+    def test_recovery_closes_episode_and_repeat_outage_creates_a_new_one(self) -> None:
+        alarm_name = f"repeat-outage-{uuid.uuid4()}"
+
+        def signal(event_id: str, observed_at: str, state: str) -> dict:
+            return {
+                "id": event_id, "source": "aws.cloudwatch", "time": observed_at,
+                "detail": {
+                    "alarmName": alarm_name, "component": "rag-api",
+                    "state": {"value": state}, "severity": "high",
+                },
+            }
+
+        first_id, first_created = intake_event(signal(f"alarm-{uuid.uuid4()}", "2026-12-18T10:00:00Z", "ALARM"))
+        recovered_id, recovery_created = intake_event(signal(f"ok-{uuid.uuid4()}", "2026-12-18T10:05:00Z", "OK"))
+        second_id, second_created = intake_event(signal(f"alarm-{uuid.uuid4()}", "2026-12-18T11:00:00Z", "ALARM"))
+
+        self.assertTrue(first_created and recovery_created and second_created)
+        self.assertEqual(first_id, recovered_id)
+        self.assertNotEqual(first_id, second_id)
+        with connect() as connection:
+            first = connection.execute(
+                "SELECT state, episode_closed_at FROM incidents WHERE id=%s", (first_id,)
+            ).fetchone()
+            second = connection.execute(
+                "SELECT state, episode_closed_at FROM incidents WHERE id=%s", (second_id,)
+            ).fetchone()
+        self.assertEqual(first["state"], "RESOLVED")
+        self.assertIsNotNone(first["episode_closed_at"])
+        self.assertEqual(second["state"], "DETECTED")
+        self.assertIsNone(second["episode_closed_at"])
 
     def test_postgres_checkpoint_restart_and_verified_memory(self) -> None:
         incident_id = uuid.uuid4()
@@ -138,6 +275,12 @@ class DatabaseIntegrationTests(unittest.TestCase):
             "verification": {"healthy_windows": 3},
             "budget": {"reasoning_rounds": 0, "tool_calls": 0, "llm_calls": 0},
             "executed_action_ids": [],
+            "safety_context": {
+                "unhealthy": True, "stateless": True, "pdb_satisfied": True,
+                "namespace_opted_in": True, "owner_uid_verified": True,
+                "chaos_active": False, "maintenance_active": False,
+                "cooldown_active": False, "action_budget_available": True,
+            },
         }
         config = {"configurable": {"thread_id": str(incident_id)}, "recursion_limit": 24}
         with postgres_workflow(
@@ -203,7 +346,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(provenance)
         self.assertTrue(provenance["used_in_prompt"])
 
-    def test_postgres_r2_interrupt_resumes_after_graph_reconstruction(self) -> None:
+    def test_postgres_rejects_unsupported_r2_without_interrupt(self) -> None:
         thread_id = str(uuid.uuid4())
         initial = {
             "incident_id": thread_id,
@@ -213,21 +356,18 @@ class DatabaseIntegrationTests(unittest.TestCase):
             "verification": {"healthy_windows": 3},
             "budget": {"reasoning_rounds": 0, "tool_calls": 0, "llm_calls": 0},
             "executed_action_ids": [],
+            "safety_context": {
+                "unhealthy": True, "stateless": True, "pdb_satisfied": True,
+                "namespace_opted_in": True, "owner_uid_verified": True,
+                "chaos_active": False, "maintenance_active": False,
+                "cooldown_active": False, "action_budget_available": True,
+            },
         }
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 24}
         with postgres_workflow(executor=lambda _: {"status": "completed"}, inference_mode="mock") as graph:
-            paused = graph.invoke(initial, config)
-        payload = paused["__interrupt__"][0].value
-        with postgres_workflow(executor=lambda _: {"status": "completed"}, inference_mode="mock") as rebuilt:
-            result = rebuilt.invoke(
-                Command(resume={
-                    "approved": True,
-                    "action_hash": payload["action_hash"],
-                    "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
-                }),
-                config,
-            )
-        self.assertEqual(result["workflow_state"], "RESOLVED")
+            result = graph.invoke(initial, config)
+        self.assertNotIn("__interrupt__", result)
+        self.assertEqual(result["workflow_state"], "ESCALATED")
 
     def test_signed_chaos_lease_is_exclusive_and_cleanup_is_verified(self) -> None:
         key = "integration-chaos-key-" + "x" * 32

@@ -8,4 +8,11 @@ langgraph==1.2.24
 langgraph-checkpoint-postgres==3.2.1
 langfuse==5.2.0
 fastembed==0.9.0
+prometheus-client==0.27.0
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp-proto-grpc==1.46.2
+opentelemetry-instrumentation-fastapi==0.67b2
+opentelemetry-instrumentation-httpx==0.67b2
+opentelemetry-instrumentation-psycopg==0.67b2
 

@@ -10,12 +10,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .config import settings
+from .config import settings, validate_runtime_settings
 from .db import (
     create_document,
     get_document_by_idempotency,
@@ -54,11 +54,38 @@ from .chaos import (
     sign_manifest,
 )
 from .runtime_status import broker_json, infrastructure_status, kubernetes_status
-from .incidents import intake_fault_observation
+from .incidents import intake_events, intake_fault_observation
+from .instrumentation import (
+    configure_opentelemetry,
+    configure_structured_logging,
+    install_http_metrics,
+    observe_model_failure,
+    observe_model_result,
+    prometheus_response,
+    STREAM_REQUESTS,
+)
 
 
 app = FastAPI(title="AgentOps RAG API", version="0.1.0")
+configure_structured_logging()
+install_http_metrics(app, service=os.getenv("OTEL_SERVICE_NAME", "rag-api"))
+otel_enabled = configure_opentelemetry(app)
 _memory_fault_buffer: bytearray | None = None
+
+
+@app.middleware("http")
+async def enforce_api_role(request: Request, call_next):
+    """Keep the monitored RAG API surface separate from the AIOps control API."""
+
+    role = os.getenv("AGENTOPS_API_ROLE", "combined").strip().lower()
+    path = request.url.path
+    workload_path = path == "/api/v1/query" or path.startswith("/api/v1/documents")
+    if path.startswith("/api/v1/"):
+        if role == "control" and workload_path:
+            return JSONResponse({"detail": "route is disabled on the control plane"}, status_code=404)
+        if role == "workload" and not workload_path:
+            return JSONResponse({"detail": "route is disabled on the monitored workload"}, status_code=404)
+    return await call_next(request)
 
 
 class QueryRequest(BaseModel):
@@ -74,7 +101,6 @@ class ChaosStartRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     action_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     approved: bool
-    approver_reference: str = Field(min_length=3, max_length=200)
     expires_at: datetime
 
 
@@ -82,6 +108,28 @@ class ChaosPrepareRequest(BaseModel):
     scenario_id: str = Field(min_length=3, max_length=80)
     duration_seconds: int = Field(default=60, ge=10, le=300)
     parameters: dict[str, int | float | str | bool] = Field(default_factory=dict)
+
+
+def authenticated_principal(
+    required_role: str,
+    *,
+    user: str | None,
+    roles: str | None,
+    gateway_token: str | None,
+) -> str:
+    """Accept identity only from a gateway holding the server-side shared secret."""
+    configured = settings.trusted_gateway_token
+    if len(configured) < 32:
+        raise HTTPException(status_code=503, detail="authenticated operator gateway is not configured")
+    if not gateway_token or not __import__("hmac").compare_digest(gateway_token, configured):
+        raise HTTPException(status_code=401, detail="trusted gateway authentication required")
+    principal = (user or "").strip()
+    granted = {item.strip() for item in (roles or "").split(",") if item.strip()}
+    if not principal:
+        raise HTTPException(status_code=401, detail="authenticated principal is missing")
+    if required_role not in granted:
+        raise HTTPException(status_code=403, detail=f"{required_role} role required")
+    return principal[:200]
 
 
 def serializable(row: dict[str, object]) -> dict[str, object]:
@@ -115,6 +163,9 @@ async def request_telemetry(request, call_next):
 
 @app.on_event("startup")
 def startup() -> None:
+    if os.getenv("AGENTOPS_API_ROLE", "combined").strip().lower() not in {"combined", "control", "workload"}:
+        raise RuntimeError("AGENTOPS_API_ROLE must be combined, control, or workload")
+    validate_runtime_settings()
     migrate()
 
 
@@ -134,6 +185,29 @@ def ready() -> dict[str, str]:
 @app.get("/health/inference")
 def inference_health() -> dict[str, object]:
     return {"status": "independent", "providers": runtime_gateway().status()}
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics() -> Response:
+    return prometheus_response()
+
+
+@app.post("/api/v1/signals/alertmanager", status_code=202)
+def alertmanager_signal(
+    payload: dict[str, Any],
+    authorization: str | None = Header(default=None),
+) -> dict[str, object]:
+    expected = os.getenv("ALERTMANAGER_WEBHOOK_TOKEN", "")
+    if len(expected) < 32:
+        raise HTTPException(status_code=503, detail="Alertmanager webhook authentication is not configured")
+    supplied = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    if not __import__("hmac").compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="invalid Alertmanager webhook authentication")
+    accepted = intake_events(payload)
+    return {
+        "accepted": len(accepted),
+        "incidents": [incident_id for incident_id, _ in accepted if incident_id],
+    }
 
 
 @app.post("/api/v1/documents", status_code=202)
@@ -215,7 +289,17 @@ def incident_observatory_detail(incident_id: str) -> dict[str, object]:
 
 
 @app.post("/api/v1/incidents/{incident_id}/approvals", status_code=202)
-def approve_incident_action(incident_id: str, request: ApprovalRequest) -> dict[str, object]:
+def approve_incident_action(
+    incident_id: str,
+    request: ApprovalRequest,
+    x_authenticated_user: str | None = Header(default=None),
+    x_authenticated_roles: str | None = Header(default=None),
+    x_agentops_gateway_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    approver = authenticated_principal(
+        "approver", user=x_authenticated_user, roles=x_authenticated_roles,
+        gateway_token=x_agentops_gateway_token,
+    )
     expiry = request.expires_at
     if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="approval expiry must be timezone-aware and in the future")
@@ -227,7 +311,7 @@ def approve_incident_action(incident_id: str, request: ApprovalRequest) -> dict[
                 incident_id,
                 action_hash=request.action_hash,
                 approved=request.approved,
-                approver_reference=request.approver_reference,
+                approver_reference=approver,
                 expires_at=expiry,
             )
         )
@@ -246,7 +330,16 @@ def chaos_scenarios() -> list[dict[str, object]]:
 
 
 @app.post("/api/v1/chaos/prepare")
-def prepare_chaos(request: ChaosPrepareRequest) -> dict[str, object]:
+def prepare_chaos(
+    request: ChaosPrepareRequest,
+    x_authenticated_user: str | None = Header(default=None),
+    x_authenticated_roles: str | None = Header(default=None),
+    x_agentops_gateway_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    authenticated_principal(
+        "operator", user=x_authenticated_user, roles=x_authenticated_roles,
+        gateway_token=x_agentops_gateway_token,
+    )
     try:
         manifest = prepare_scenario(
             request.scenario_id, request.duration_seconds, request.parameters
@@ -275,7 +368,16 @@ def chaos_experiment_detail(experiment_id: str) -> dict[str, object]:
 
 
 @app.delete("/api/v1/chaos/experiments/{experiment_id}")
-def cancel_chaos(experiment_id: str) -> dict[str, object]:
+def cancel_chaos(
+    experiment_id: str,
+    x_authenticated_user: str | None = Header(default=None),
+    x_authenticated_roles: str | None = Header(default=None),
+    x_agentops_gateway_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    authenticated_principal(
+        "operator", user=x_authenticated_user, roles=x_authenticated_roles,
+        gateway_token=x_agentops_gateway_token,
+    )
     try:
         return serializable(ChaosManager().cancel(experiment_id))
     except ValueError as error:
@@ -283,7 +385,16 @@ def cancel_chaos(experiment_id: str) -> dict[str, object]:
 
 
 @app.post("/api/v1/chaos/experiments", status_code=202)
-def start_chaos(request: ChaosStartRequest) -> dict[str, object]:
+def start_chaos(
+    request: ChaosStartRequest,
+    x_authenticated_user: str | None = Header(default=None),
+    x_authenticated_roles: str | None = Header(default=None),
+    x_agentops_gateway_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    authenticated_principal(
+        "operator", user=x_authenticated_user, roles=x_authenticated_roles,
+        gateway_token=x_agentops_gateway_token,
+    )
     try:
         return serializable(
             ChaosManager().start(request.manifest, request.signature, request.approval_hash)
@@ -383,7 +494,12 @@ def workflow_definition() -> dict[str, object]:
             ["execution", "verification"],
         ],
         "limits": {"reasoning_rounds": 3, "tool_calls": 8, "llm_calls": 2},
-        "observability": {"langfuse": telemetry.enabled, "source": "recorded workflow events"},
+        "observability": {
+            "langfuse": telemetry.enabled,
+            "opentelemetry": otel_enabled,
+            "prometheus": True,
+            "source": "recorded workflow events and actual runtime instrumentation",
+        },
     }
 
 
@@ -495,6 +611,7 @@ async def query(request: QueryRequest) -> StreamingResponse:
                     # structured parsing, citation validation, and cost policy pass.
                     yield sse("provisional", {"text": token, "validated": False})
                 gateway_result = await inference
+                observe_model_result(gateway_result, "rag")
                 grounded = parse_structured_grounded_answer(gateway_result.text, chunks)
                 if observation is not None:
                     observation.update(
@@ -505,7 +622,11 @@ async def query(request: QueryRequest) -> StreamingResponse:
                             "external_cost_usd": str(gateway_result.reported_cost_usd),
                         },
                     )
+                STREAM_REQUESTS.labels("rag-api", "grounded_query", "success").inc()
         except (GroundingError, GatewayError) as error:
+            STREAM_REQUESTS.labels("rag-api", "grounded_query", "error").inc()
+            if gateway_result is None and isinstance(error, GatewayError):
+                observe_model_failure()
             query_id = record_query(
                 question=request.question,
                 answer="",

@@ -166,6 +166,7 @@ def claim_job(
             )
             UPDATE ingestion_jobs AS job
             SET status = 'processing', lease_owner = %s,
+                lease_token = gen_random_uuid(),
                 lease_expires_at = now() + make_interval(secs => %s),
                 attempt_count = attempt_count + 1, updated_at = now()
             FROM candidate
@@ -210,6 +211,13 @@ def complete_job(job: dict[str, Any], text: str) -> int:
     if not chunks:
         raise ValueError("document contained no indexable text")
     with connect() as connection:
+        owned = connection.execute(
+            "SELECT id FROM ingestion_jobs WHERE id=%s AND status='processing' "
+            "AND lease_owner=%s AND lease_token=%s AND lease_expires_at > now() FOR UPDATE",
+            (job["id"], job["lease_owner"], job["lease_token"]),
+        ).fetchone()
+        if owned is None:
+            raise RuntimeError("ingestion lease was lost before persistence")
         connection.execute("DELETE FROM chunks WHERE document_id = %s", (job["document_id"],))
         for position, content in enumerate(chunks):
             chunk_id = uuid.uuid5(
@@ -231,11 +239,14 @@ def complete_job(job: dict[str, Any], text: str) -> int:
                     settings.embedding_model,
                 ),
             )
-        connection.execute(
+        completed = connection.execute(
             "UPDATE ingestion_jobs SET status='completed', lease_owner=NULL, "
-            "lease_expires_at=NULL, updated_at=now() WHERE id=%s",
-            (job["id"],),
-        )
+            "lease_token=NULL, lease_expires_at=NULL, updated_at=now() "
+            "WHERE id=%s AND lease_owner=%s AND lease_token=%s RETURNING id",
+            (job["id"], job["lease_owner"], job["lease_token"]),
+        ).fetchone()
+        if completed is None:
+            raise RuntimeError("ingestion lease was fenced during persistence")
         connection.execute(
             "UPDATE documents SET status='ready', updated_at=now() WHERE id=%s",
             (job["document_id"],),
@@ -246,20 +257,38 @@ def complete_job(job: dict[str, Any], text: str) -> int:
 def fail_job(job: dict[str, Any], error: Exception) -> None:
     terminal = int(job["attempt_count"]) >= int(job["max_attempts"])
     with connect() as connection:
-        connection.execute(
+        updated = connection.execute(
             """
             UPDATE ingestion_jobs
-            SET status=%s, last_error=%s, lease_owner=NULL, lease_expires_at=NULL,
+            SET status=%s, last_error=%s, lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL,
                 next_attempt_at=now() + interval '5 seconds', updated_at=now()
-            WHERE id=%s
+            WHERE id=%s AND status='processing' AND lease_owner=%s AND lease_token=%s
+            RETURNING id
             """,
-            ("dead" if terminal else "retry", str(error)[:1000], job["id"]),
-        )
-        if terminal:
+            (
+                "dead" if terminal else "retry", str(error)[:1000], job["id"],
+                job.get("lease_owner"), job.get("lease_token"),
+            ),
+        ).fetchone()
+        if terminal and updated is not None:
             connection.execute(
                 "UPDATE documents SET status='failed', updated_at=now() WHERE id=%s",
                 (job["document_id"],),
             )
+
+
+def renew_job_lease(job: dict[str, Any], lease_seconds: int) -> bool:
+    with connect() as connection:
+        row = connection.execute(
+            """
+            UPDATE ingestion_jobs
+            SET lease_expires_at=now() + make_interval(secs => %s), updated_at=now()
+            WHERE id=%s AND status='processing' AND lease_owner=%s AND lease_token=%s
+            RETURNING id
+            """,
+            (lease_seconds, job["id"], job["lease_owner"], job["lease_token"]),
+        ).fetchone()
+    return row is not None
 
 
 def retrieve(question: str, limit: int = 5) -> list[dict[str, Any]]:
@@ -678,14 +707,14 @@ def approve_action(
         if approved:
             connection.execute(
                 "UPDATE orchestration_jobs SET status='pending', next_attempt_at=now(), "
-                "lease_owner=NULL, lease_expires_at=NULL, updated_at=now() "
+                "lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL, updated_at=now() "
                 "WHERE incident_id=%s AND status='awaiting_approval'",
                 (incident_id,),
             )
         else:
             connection.execute(
                 "UPDATE orchestration_jobs SET status='completed', lease_owner=NULL, "
-                "lease_expires_at=NULL, updated_at=now() WHERE incident_id=%s "
+                "lease_token=NULL, lease_expires_at=NULL, updated_at=now() WHERE incident_id=%s "
                 "AND status='awaiting_approval'",
                 (incident_id,),
             )

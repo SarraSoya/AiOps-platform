@@ -1,6 +1,8 @@
 apiVersion: v1
 kind: Namespace
-metadata: { name: target-app }
+metadata:
+  name: target-app
+  labels: { agentops.io/remediation: enabled }
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -23,6 +25,7 @@ data:
   LOCAL_INFERENCE_ENABLED: "false"
   BEDROCK_ENABLED: "false"
   INFERENCE_EXTERNAL_BUDGET_USD: "0"
+  MAINTENANCE_MODE: "false"
   INFERENCE_MAX_ATTEMPTS: "3"
   INFERENCE_TIMEOUT_SECONDS: "45"
   INFERENCE_CIRCUIT_COOLDOWN_SECONDS: "60"
@@ -93,7 +96,10 @@ spec: { selector: { app: s3-broker }, ports: [{ port: 8081, targetPort: 8081 }] 
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: rag-api, namespace: target-app }
+metadata:
+  name: rag-api
+  namespace: target-app
+  annotations: { agentops.io/stateless: "true" }
 spec:
   replicas: 2
   strategy:
@@ -135,7 +141,10 @@ spec: { selector: { app: rag-api }, ports: [{ port: 8080, targetPort: 8080 }] }
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: ingestion-worker, namespace: target-app }
+metadata:
+  name: ingestion-worker
+  namespace: target-app
+  annotations: { agentops.io/stateless: "true" }
 spec:
   replicas: 1
   selector: { matchLabels: { app: ingestion-worker } }
@@ -218,12 +227,18 @@ metadata: { name: agentops-remediation, namespace: target-app }
 rules:
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods"]
@@ -235,6 +250,22 @@ metadata: { name: agentops-orchestrator-remediation, namespace: target-app }
 subjects:
   - { kind: ServiceAccount, name: agentops-orchestrator, namespace: target-app }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentops-remediation }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: agentops-target-namespace-reader }
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["target-app"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: agentops-orchestrator-target-namespace }
+subjects:
+  - { kind: ServiceAccount, name: agentops-orchestrator, namespace: target-app }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agentops-target-namespace-reader }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -293,7 +324,10 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: rag-web, namespace: target-app }
+metadata:
+  name: rag-web
+  namespace: target-app
+  annotations: { agentops.io/stateless: "true" }
 spec:
   replicas: 2
   strategy:
@@ -333,6 +367,13 @@ metadata: { name: rag-web, namespace: target-app }
 spec:
   minAvailable: 1
   selector: { matchLabels: { app: rag-web } }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: ingestion-worker, namespace: target-app }
+spec:
+  maxUnavailable: 1
+  selector: { matchLabels: { app: ingestion-worker } }
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

@@ -4,23 +4,24 @@
   "title": "AgentOps configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["environment", "orchestration", "observability", "inference"],
+  "required": ["environment", "workload_registry", "orchestration", "observability", "inference"],
   "properties": {
     "$schema": { "type": "string" },
     "environment": {
       "type": "string",
       "enum": ["development", "test", "kind", "learner-lab"]
     },
+    "workload_registry": {"type": "string", "minLength": 1},
     "orchestration": {
       "type": "object",
       "additionalProperties": false,
       "required": ["mode", "max_reasoning_rounds", "max_tool_calls", "max_llm_calls", "max_execution_seconds", "recursion_limit"],
       "properties": {
         "mode": { "type": "string", "enum": ["single_agent", "multi_agent"] },
-        "max_reasoning_rounds": { "type": "integer", "minimum": 1, "maximum": 3 },
-        "max_tool_calls": { "type": "integer", "minimum": 1, "maximum": 8 },
-        "max_llm_calls": { "type": "integer", "minimum": 0, "maximum": 2 },
-        "max_execution_seconds": { "type": "integer", "minimum": 1, "maximum": 180 },
+        "max_reasoning_rounds": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "max_tool_calls": { "type": "integer", "minimum": 1, "maximum": 24 },
+        "max_llm_calls": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "max_execution_seconds": { "type": "integer", "minimum": 10, "maximum": 900 },
         "recursion_limit": { "type": "integer", "minimum": 4, "maximum": 24 }
       }
     },
@@ -32,7 +33,10 @@
         "langfuse_enabled": { "type": "boolean" },
         "export_in_automated_tests": { "const": false },
         "max_attribute_bytes": { "type": "integer", "minimum": 256, "maximum": 8192 },
-        "sample_rate": { "type": "number", "minimum": 0, "maximum": 1 }
+        "sample_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "otlp_endpoint": {"type": "string", "pattern": "^https?://"},
+        "prometheus_url": {"type": "string", "pattern": "^https?://"},
+        "tempo_url": {"type": "string", "pattern": "^https?://"}
       }
     },
     "inference": {

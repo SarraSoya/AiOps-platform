@@ -1,11 +1,12 @@
 {
   "$schema": "./agentops.schema.json",
   "environment": "development",
+  "workload_registry": "config/workloads.example.json",
   "orchestration": {
     "mode": "multi_agent",
-    "max_reasoning_rounds": 3,
+    "max_reasoning_rounds": 4,
     "max_tool_calls": 8,
-    "max_llm_calls": 2,
+    "max_llm_calls": 5,
     "max_execution_seconds": 180,
     "recursion_limit": 24
   },
@@ -13,7 +14,10 @@
     "langfuse_enabled": false,
     "export_in_automated_tests": false,
     "max_attribute_bytes": 8192,
-    "sample_rate": 1.0
+    "sample_rate": 1.0,
+    "otlp_endpoint": "http://otel-gateway.observability.svc:4317",
+    "prometheus_url": "http://prometheus.observability.svc:9090",
+    "tempo_url": "http://tempo.observability.svc:3200"
   },
   "inference": {
     "external_budget_usd": 0,

@@ -3,14 +3,18 @@ from __future__ import annotations
 import signal
 import socket
 import time
+import os
+import threading
+from contextlib import contextmanager
 from typing import Any
 
-from .config import settings
+from .config import settings, validate_runtime_settings
 from .db import connect, migrate
 from .kube_executor import KubernetesHealthVerifier, KubernetesPodRecreator
 from .workflow import postgres_workflow
 from .workflow_repository import PostgresWorkflowRepository
 from langgraph.types import Command
+from .instrumentation import configure_structured_logging, configure_worker_opentelemetry, start_metrics_server
 
 
 stopping = False
@@ -36,6 +40,7 @@ def claim_job() -> dict[str, Any] | None:
             )
             UPDATE orchestration_jobs job
             SET status='processing', lease_owner=%s,
+                lease_token=gen_random_uuid(),
                 lease_expires_at=now() + make_interval(secs => %s),
                 attempt_count=attempt_count + 1, updated_at=now()
             FROM candidate WHERE job.id=candidate.id
@@ -48,10 +53,10 @@ def claim_job() -> dict[str, Any] | None:
 def load_state(job: dict[str, Any]) -> dict[str, Any]:
     with connect() as connection:
         incident = connection.execute(
-            "SELECT id, component, state FROM incidents WHERE id=%s", (job["incident_id"],)
+            "SELECT id, component, state, resource_identity FROM incidents WHERE id=%s", (job["incident_id"],)
         ).fetchone()
         rows = connection.execute(
-            "SELECT id, source, payload FROM incident_evidence WHERE incident_id=%s ORDER BY collected_at LIMIT 8",
+            "SELECT id, source, payload, collected_at FROM incident_evidence WHERE incident_id=%s ORDER BY collected_at LIMIT 20",
             (job["incident_id"],),
         ).fetchall()
         chaos_active = connection.execute(
@@ -59,13 +64,22 @@ def load_state(job: dict[str, Any]) -> dict[str, Any]:
             "AND state='ACTIVE' AND expires_at > now()) AS active",
             (job["incident_id"],),
         ).fetchone()["active"]
+        action_safety = connection.execute(
+            """
+            SELECT
+              EXISTS(SELECT 1 FROM action_executions
+                     WHERE completed_at > now() - interval '5 minutes') AS cooldown_active,
+              (SELECT count(*) < 3 FROM action_executions
+               WHERE started_at > now() - interval '1 hour') AS action_budget_available
+            """
+        ).fetchone()
     if incident is None:
         raise RuntimeError("orchestration job references a missing incident")
     evidence = []
     for row in rows:
         payload = dict(row["payload"])
-        # Alarm intake is indirect by default. Only explicitly collected and
-        # labelled evidence may authorize a mutation.
+        # Intake evidence is indirect by default. Chaos truth and safety flags
+        # are intentionally excluded from the model-visible evidence payload.
         evidence.append(
             {
                 "id": str(row["id"]),
@@ -73,53 +87,110 @@ def load_state(job: dict[str, Any]) -> dict[str, Any]:
                 "direct": bool(payload.get("direct", False)),
                 "supports": bool(payload.get("supports", False)),
                 "unhealthy": bool(payload.get("unhealthy", False)),
-                "chaos_active": bool(chaos_active),
                 "cause": payload.get("cause", "unverified alarm"),
+                "available": True,
+                "kind": "signal" if not str(row["source"]).startswith("tool:") else "tool",
+                "collected_at": row["collected_at"].isoformat(),
+                "data": payload,
             }
         )
     return {
         "incident_id": str(incident["id"]),
         "workflow_state": incident["state"],
         "component": incident["component"],
+        "namespace": (incident.get("resource_identity") or {}).get("namespace", "unknown"),
         "evidence": evidence,
         "verification": {"healthy_windows": 3},
         "budget": {"reasoning_rounds": 0, "tool_calls": 0, "llm_calls": 0},
         "executed_action_ids": [],
+        "safety_context": {
+            "chaos_active": bool(chaos_active),
+            "maintenance_active": (
+                os.getenv("MAINTENANCE_MODE", "").strip().lower() == "true"
+                if os.getenv("MAINTENANCE_MODE", "").strip().lower() in {"true", "false"}
+                else None
+            ),
+            "cooldown_active": bool(action_safety["cooldown_active"]),
+            "action_budget_available": bool(action_safety["action_budget_available"]),
+        },
     }
 
 
-def finish(job_id: int, result: dict[str, Any]) -> None:
+def renew_lease(job: dict[str, Any], lease_seconds: int) -> bool:
+    with connect() as connection:
+        row = connection.execute(
+            "UPDATE orchestration_jobs SET lease_expires_at=now()+make_interval(secs => %s), "
+            "updated_at=now() WHERE id=%s AND status='processing' AND lease_owner=%s "
+            "AND lease_token=%s RETURNING id",
+            (lease_seconds, job["id"], job["lease_owner"], job["lease_token"]),
+        ).fetchone()
+    return row is not None
+
+
+@contextmanager
+def lease_heartbeat(job: dict[str, Any], lease_seconds: int):
+    stopped = threading.Event()
+
+    def renew() -> None:
+        interval = max(1.0, lease_seconds / 3)
+        while not stopped.wait(interval):
+            if not renew_lease(job, lease_seconds):
+                return
+
+    thread = threading.Thread(target=renew, name=f"orchestration-lease-{job['id']}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        thread.join(timeout=2)
+
+
+def finish(job: dict[str, Any], result: dict[str, Any]) -> None:
     terminal = result.get("workflow_state", "INCONCLUSIVE")
     with connect() as connection:
-        connection.execute(
+        completed = connection.execute(
             "UPDATE orchestration_jobs SET status='completed', lease_owner=NULL, "
-            "lease_expires_at=NULL, updated_at=now() WHERE id=%s",
-            (job_id,),
-        )
+            "lease_token=NULL, lease_expires_at=NULL, updated_at=now() "
+            "WHERE id=%s AND status='processing' AND lease_owner=%s AND lease_token=%s "
+            "RETURNING incident_id",
+            (job["id"], job["lease_owner"], job["lease_token"]),
+        ).fetchone()
+        if completed is None:
+            raise RuntimeError("orchestration lease was fenced before completion")
         connection.execute(
-            "UPDATE incidents SET state=%s, updated_at=now() "
-            "WHERE id=(SELECT incident_id FROM orchestration_jobs WHERE id=%s)",
-            (terminal, job_id),
+            "UPDATE incidents SET state=%s, "
+            "episode_closed_at=CASE WHEN %s='RESOLVED' THEN now() ELSE episode_closed_at END, "
+            "updated_at=now() WHERE id=%s",
+            (terminal, terminal, completed["incident_id"]),
         )
 
 
-def await_approval(job_id: int) -> None:
+def await_approval(job: dict[str, Any]) -> None:
     with connect() as connection:
-        connection.execute(
+        updated = connection.execute(
             "UPDATE orchestration_jobs SET status='awaiting_approval', lease_owner=NULL, "
-            "lease_expires_at=NULL, updated_at=now() WHERE id=%s", (job_id,)
-        )
+            "lease_token=NULL, lease_expires_at=NULL, updated_at=now() "
+            "WHERE id=%s AND status='processing' AND lease_owner=%s AND lease_token=%s RETURNING id",
+            (job["id"], job["lease_owner"], job["lease_token"]),
+        ).fetchone()
+        if updated is None:
+            raise RuntimeError("orchestration lease was fenced before approval pause")
 
 
 def fail(job: dict[str, Any], error: Exception) -> None:
     terminal = int(job["attempt_count"]) >= int(job["max_attempts"])
     with connect() as connection:
-        connection.execute(
+        updated = connection.execute(
             "UPDATE orchestration_jobs SET status=%s, last_error=%s, lease_owner=NULL, "
-            "lease_expires_at=NULL, next_attempt_at=now()+interval '10 seconds', updated_at=now() WHERE id=%s",
-            ("failed" if terminal else "retry", str(error)[:1000], job["id"]),
-        )
-        if terminal:
+            "lease_token=NULL, lease_expires_at=NULL, next_attempt_at=now()+interval '10 seconds', updated_at=now() "
+            "WHERE id=%s AND status='processing' AND lease_owner=%s AND lease_token=%s RETURNING id",
+            (
+                "failed" if terminal else "retry", str(error)[:1000], job["id"],
+                job.get("lease_owner"), job.get("lease_token"),
+            ),
+        ).fetchone()
+        if terminal and updated is not None:
             connection.execute(
                 "INSERT INTO incident_transitions "
                 "(incident_id, from_state, to_state, actor) "
@@ -142,25 +213,33 @@ def process_one() -> bool:
         state = load_state(job)
         repository = PostgresWorkflowRepository()
         approval = repository.approval(str(job["incident_id"]))
-        with postgres_workflow(
-            executor=KubernetesPodRecreator(),
-            verifier=KubernetesHealthVerifier(),
-            repository=repository,
-        ) as graph:
-            result = graph.invoke(
-                Command(resume=approval) if approval else state,
-                {"configurable": {"thread_id": str(job["incident_id"])}, "recursion_limit": 24},
-            )
+        executor = KubernetesPodRecreator()
+        lease_seconds = max(settings.lease_seconds, 300)
+        with lease_heartbeat(job, lease_seconds):
+            with postgres_workflow(
+                executor=executor,
+                verifier=KubernetesHealthVerifier(),
+                repository=repository,
+                preflight=executor.preflight,
+            ) as graph:
+                result = graph.invoke(
+                    Command(resume=approval) if approval else state,
+                    {"configurable": {"thread_id": str(job["incident_id"])}, "recursion_limit": 24},
+                )
         if "__interrupt__" in result:
-            await_approval(job["id"])
+            await_approval(job)
         else:
-            finish(job["id"], result)
+            finish(job, result)
     except Exception as error:
         fail(job, error)
     return True
 
 
 def main() -> None:
+    validate_runtime_settings()
+    configure_structured_logging()
+    configure_worker_opentelemetry("agentops-orchestrator")
+    start_metrics_server()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     migrate()
